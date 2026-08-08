@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/paf.svg" alt="PAF" width="260">
 
-  <h1>PAF — Puny Agent Fleet</h1>
+  <h1>PAF (Puny Agent Fleet)</h1>
 
   <p>A sidebar for the coding agents running in your tmux panes.</p>
 
@@ -129,7 +129,7 @@ How that pane gets created is up to you and your terminal. Any of these work:
 paf deliberately ships **no** terminal configuration. For WezTerm, a worked
 `wezterm.lua` that splits a fixed 38 column sidebar, keeps it pinned across window
 resizes, and binds a key to focus it is written up in
-[AGENTS.md](AGENTS.md#sidebar-window-management) — copy what you need into your own
+[AGENTS.md](AGENTS.md#sidebar-window-management). Copy what you need into your own
 config rather than expecting paf to install it.
 
 ## Keys
@@ -192,6 +192,23 @@ installed, and is inert without it. There are no automated tests yet.
 the awkward parts: the focus model and why `pane-focus-out` matters, how stale pane
 locations heal, why the daemon never calls wezterm from the UI thread, and the WSL
 specific handling of `WSLENV` and the WezTerm GUI socket.
+
+## How this was built
+
+Effectively all of the code in this repository was written by an AI coding agent,
+Claude running inside [pi](https://github.com/badlogic/pi-mono), across a single long
+session. I set the direction, made the design calls, ran everything against a live
+setup and found the failures that mattered. The logo is mine. The typing was not.
+
+That is worth stating openly rather than leaving for someone to infer. If you are
+reading this code with an eye to trusting it, you should know how it came to exist.
+It has been exercised daily on one machine, not hardened by many.
+
+There is a pleasing circularity to it: paf was built inside the thing it watches. The
+agent writing the code showed up in the sidebar while doing so, which is how several
+bugs were caught: a stale session name, an entry that would not leave after its pane
+died, a UI that froze the moment it was asked to raise a window. Watching your own
+tooling misbehave in its own display is an effective, if slightly absurd, test loop.
 
 ## License
 
