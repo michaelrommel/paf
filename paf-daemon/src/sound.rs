@@ -67,10 +67,13 @@ fn sound_path() -> Option<PathBuf> {
 	if let Ok(exe) = std::env::current_exe()
 		&& let Some(dir) = exe.parent()
 	{
-		candidates.push(dir.join("sounds"));
-		candidates.push(dir.join("../sounds"));
+		candidates.push(dir.join("assets"));
+		candidates.push(dir.join("../assets"));
 	}
-	candidates.push(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../sounds")));
+	candidates.push(PathBuf::from(concat!(
+		env!("CARGO_MANIFEST_DIR"),
+		"/../assets"
+	)));
 
 	candidates
 		.into_iter()

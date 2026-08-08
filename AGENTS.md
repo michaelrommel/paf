@@ -93,7 +93,7 @@ under `/mnt/c/Users/*/.local/share/wezterm` and passes it to the child, adding t
 
 ## Sound
 
-The daemon plays `sounds/done.wav` on a real transition into `DONE`. Repeated `DONE`
+The daemon plays `assets/done.wav` on a real transition into `DONE`. Repeated `DONE`
 reports for an already-done agent stay silent, and simultaneous completions collapse into
 a single chime via a 1.5 s debounce. An agent that settles while its own pane is focused
 goes straight to `IDLE` and does not chime, since the user is already looking at it. See
@@ -103,7 +103,7 @@ The player is autodetected in order: `paplay`, `pw-play`, `aplay`, `play`, `ffpl
 WSL, `paplay` reaches the Windows audio device through WSLg's PulseAudio server. The sound
 file is looked up next to the binary, then in the source checkout.
 
-`sounds/request.wav` is reserved for `NEEDS_ATTENTION` and is not wired up yet.
+`assets/request.wav` is reserved for `NEEDS_ATTENTION` and is not wired up yet.
 
 ## Identity model
 
@@ -265,6 +265,7 @@ Gruvbox dark, hard contrast.
 ```
 paf/
 ├── Cargo.toml              workspace
+├── README.md
 ├── AGENTS.md
 ├── proto/paf.proto         schema, source of truth
 ├── paf-proto/              build.rs + generated tonic bindings
@@ -272,7 +273,8 @@ paf/
 ├── paf-client/
 ├── pi-paf-extension/       TypeScript pi extension (index.ts + synced paf.proto)
 ├── tmux-plugin/            paf.tmux + scripts
-└── sounds/                 notification sounds
+├── assets/                 logo and notification sounds
+└── LICENSE
 ```
 
 ## Build
@@ -324,7 +326,7 @@ paf-daemon
 | `PAF_WEZTERM_PANE`  | discovered         | explicit wezterm pane id of the tmux side  |
 | `PAF_WEZTERM_SOCKET`| newest gui-sock-*  | explicit wezterm GUI socket path            |
 | `PAF_SOUND`         | on                 | `off` or `0` disables the chime            |
-| `PAF_SOUND_DONE`    | `sounds/done.wav`  | explicit path to the completion sound      |
+| `PAF_SOUND_DONE`    | `assets/done.wav`  | explicit path to the completion sound      |
 | `PAF_SOUNDS_DIR`    | autodetected       | directory holding `done.wav`               |
 | `PAF_SOUND_CMD`     | autodetected       | player command, file appended as last arg  |
 
