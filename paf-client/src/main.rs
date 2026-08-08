@@ -44,6 +44,12 @@ enum Cmd {
 		kind: String,
 		#[arg(long, default_value = "")]
 		detail: String,
+		/// Git branch of the agent's working directory.
+		#[arg(long, default_value = "")]
+		branch: String,
+		/// Mark the working directory as a linked git worktree.
+		#[arg(long)]
+		worktree: bool,
 	},
 	/// Subscribe to the daemon and act on switch requests. Runs until killed.
 	Listen {
@@ -115,6 +121,8 @@ async fn main() -> Result<()> {
 			label,
 			kind,
 			detail,
+			branch,
+			worktree,
 		} => {
 			let pane_ref = resolve_pane(pane.as_deref())?;
 			client
@@ -126,6 +134,8 @@ async fn main() -> Result<()> {
 					timestamp_ms: now_ms(),
 					detail,
 					resync: false,
+					branch,
+					worktree,
 				})
 				.await?;
 		}

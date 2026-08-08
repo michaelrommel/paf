@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -15,6 +15,8 @@ const DEFAULT_ADDR = "127.0.0.1:7878";
 const WATCH_TIMEOUT_MS = 30_000;
 /** Backstop re-announce interval, in case a state change is ever missed. */
 const HEARTBEAT_MS = 60_000;
+/** Branches move under us, so the lookup is cached only briefly. */
+const GIT_CACHE_MS = 5_000;
 
 /** Mirrors paf.v1.AgentState. */
 const AgentState = {
@@ -34,6 +36,40 @@ interface PaneRef {
 	pane: string;
 }
 
+interface GitInfo {
+	branch: string;
+	worktree: boolean;
+}
+
+/**
+ * Resolve the git branch of a directory, and whether it is a linked worktree.
+ *
+ * `--git-dir` and `--git-common-dir` are identical in a normal checkout. In a
+ * linked worktree the former points inside `.git/worktrees/<name>` while the
+ * latter still points at the shared `.git`, which is the cheapest reliable way
+ * to tell the two apart.
+ */
+async function readGitInfo(cwd: string): Promise<GitInfo> {
+	try {
+		const { stdout } = await execFileAsync(
+			"git",
+			["-C", cwd, "rev-parse", "--git-dir", "--git-common-dir", "--abbrev-ref", "HEAD"],
+			{ timeout: 2000 },
+		);
+		const lines = stdout.trimEnd().split("\n");
+		if (lines.length < 3) return { branch: "", worktree: false };
+		const [gitDir, commonDir, branch] = lines;
+		return {
+			// A detached HEAD reports literally "HEAD", which is not worth showing.
+			branch: branch === "HEAD" ? "" : branch,
+			worktree: resolve(cwd, gitDir) !== resolve(cwd, commonDir),
+		};
+	} catch {
+		// Not a repo, or git missing.
+		return { branch: "", worktree: false };
+	}
+}
+
 /**
  * Thin wrapper around the generated gRPC client.
  *
@@ -50,6 +86,9 @@ class PafReporter {
 	private wasDisconnected = true;
 	private closed = false;
 	private heartbeat: NodeJS.Timeout | null = null;
+	private cwd = "";
+	private git: GitInfo = { branch: "", worktree: false };
+	private gitCheckedAt = 0;
 
 	constructor(address: string) {
 		const definition = protoLoader.loadSync(PROTO_PATH, {
@@ -107,6 +146,23 @@ class PafReporter {
 		this.label = label;
 	}
 
+	setCwd(cwd: string): void {
+		if (cwd !== this.cwd) {
+			this.cwd = cwd;
+			this.gitCheckedAt = 0;
+		}
+	}
+
+	/** Branch of the working directory, re-read at most every GIT_CACHE_MS. */
+	private async gitInfo(): Promise<GitInfo> {
+		if (!this.cwd) return { branch: "", worktree: false };
+		const now = Date.now();
+		if (now - this.gitCheckedAt < GIT_CACHE_MS) return this.git;
+		this.gitCheckedAt = now;
+		this.git = await readGitInfo(this.cwd);
+		return this.git;
+	}
+
 	setDetail(detail: string): void {
 		this.detail = detail;
 	}
@@ -140,6 +196,7 @@ class PafReporter {
 		const paneRef = await this.resolvePane();
 		if (!paneRef) return;
 		if (!resync) this.lastState = state;
+		const git = await this.gitInfo();
 		this.client.reportAgentState(
 			{
 				paneRef,
@@ -149,6 +206,8 @@ class PafReporter {
 				timestampMs: Date.now().toString(),
 				detail: this.detail,
 				resync,
+				branch: git.branch,
+				worktree: git.worktree,
 			},
 			(_error: grpc.ServiceError | null) => {
 				// Daemon absent or restarting. The connectivity watch re-announces.
@@ -181,12 +240,14 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx: ExtensionContext) => {
 		const r = get();
+		r.setCwd(ctx.cwd);
 		r.setLabel(basename(ctx.cwd));
 		await r.report(AgentState.IDLE);
 	});
 
 	pi.on("session_info_changed", async (event, ctx: ExtensionContext) => {
 		const r = get();
+		r.setCwd(ctx.cwd);
 		r.setLabel(event.name ?? basename(ctx.cwd));
 		await r.report(AgentState.IDLE);
 	});

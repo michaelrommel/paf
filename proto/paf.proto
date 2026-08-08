@@ -40,6 +40,10 @@ message AgentStateUpdate {
 	// after the daemon restarted. Suppresses the completion chime so that restarting
 	// the sidebar does not replay every agent's DONE.
 	bool resync = 7;
+	// Current git branch of the agent's working directory, empty outside a repo.
+	string branch = 8;
+	// True when the working directory is a linked git worktree rather than the main one.
+	bool worktree = 9;
 }
 
 message FocusEvent {
@@ -96,6 +100,8 @@ message Agent {
 	string agent_kind = 4;
 	string detail = 5;
 	int64 last_update_ms = 6;
+	string branch = 7;
+	bool worktree = 8;
 }
 
 message SessionGroup {

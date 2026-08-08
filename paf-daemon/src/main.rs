@@ -8,6 +8,7 @@ mod wezterm;
 
 use std::net::SocketAddr;
 
+use anyhow::Context;
 use state::AppState;
 
 const DEFAULT_ADDR: &str = "127.0.0.1:7878";
@@ -22,9 +23,15 @@ async fn main() -> anyhow::Result<()> {
 
 	let state = AppState::new();
 
+	// Bind before the UI takes over the terminal, so that a second daemon prints a
+	// readable error instead of rendering a sidebar that serves nothing.
+	let listener = tokio::net::TcpListener::bind(addr).await.with_context(|| {
+		format!("cannot bind {addr}, is another paf-daemon already running?")
+	})?;
+
 	let server_state = state.clone();
 	tokio::spawn(async move {
-		if let Err(err) = server::serve(addr, server_state).await {
+		if let Err(err) = server::serve(listener, server_state).await {
 			tracing::error!(%err, "grpc server stopped");
 		}
 	});

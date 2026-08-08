@@ -61,6 +61,8 @@ impl AppState {
 					agent_kind: String::new(),
 					detail: String::new(),
 					last_update_ms: 0,
+					branch: String::new(),
+					worktree: false,
 				});
 				entry.pane_ref = Some(pane_ref.clone());
 				let previous = entry.state;
@@ -72,6 +74,8 @@ impl AppState {
 					entry.agent_kind = update.agent_kind;
 				}
 				entry.detail = update.detail;
+				entry.branch = update.branch;
+				entry.worktree = update.worktree;
 				entry.last_update_ms = update.timestamp_ms;
 				if focused_here && entry.state == AgentState::Done as i32 {
 					entry.state = AgentState::Idle as i32;

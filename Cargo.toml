@@ -11,6 +11,6 @@ license = "MIT"
 paf-proto = { path = "paf-proto" }
 anyhow = "1"
 tokio = { version = "1", features = ["full"] }
-tokio-stream = "0.1"
+tokio-stream = { version = "0.1", features = ["net"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

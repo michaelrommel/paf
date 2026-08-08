@@ -77,12 +77,15 @@ impl Paf for PafService {
 	}
 }
 
-/// Serve gRPC until the process ends. Meant to be spawned as a background task.
-pub async fn serve(addr: std::net::SocketAddr, state: AppState) -> anyhow::Result<()> {
+/// Serve gRPC on an already bound listener, until the process ends.
+///
+/// Binding happens before this is called so that a second daemon fails loudly while
+/// the terminal is still usable, rather than after the UI has taken it over.
+pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> anyhow::Result<()> {
 	let service = PafService { state };
 	tonic::transport::Server::builder()
 		.add_service(PafServer::new(service))
-		.serve(addr)
+		.serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
 		.await?;
 	Ok(())
 }

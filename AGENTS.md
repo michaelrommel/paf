@@ -189,20 +189,31 @@ Gruvbox dark, hard contrast.
 ## Sidebar sketch
 
 ```
- PAF
+ PAF 3
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
- work
-   ⣾ 2 feature/auth
-   ● 3 refactor-db
-   ○ 4 docs-update
- personal
-=> ⣾ 1 side-project
+ fleetsuite
+   ○ 1 fleetsuite
+        fix/login
+                                  <- blank line between sessions
+ paf                              <- bg1: session of the focused pane
+   ⣽ 1 paf                        <- bg2: the focused pane itself
+        main
+   ● 2 logsanitiz                 <- bg1
+        feature/very-long-branch-…
 ```
 
 - Bold section heading per tmux session.
-- Indented agent lines; `=>` marks the keyboard cursor when the sidebar has focus.
-- Mouse click on an agent line -> `SwitchTo` pushed to the tmux plugin.
-- Width adapts; labels are truncated with an ellipsis.
+- A blank line separates sessions.
+- The session containing the focused pane is highlighted as a block with `bg1`,
+  covering its heading, its agents and their branch lines. The agent in the focused
+  pane gets `bg2` on top of that.
+- `=>` marks the keyboard cursor when the sidebar has focus. The cursor has no
+  background of its own, so it stays readable inside a highlighted block.
+- Each agent gets a second dimmed line with its git branch, using a plain branch
+  glyph or a distinct one for a linked worktree. Agents outside a repo, or on a
+  detached HEAD, get no second line.
+- Mouse click on an agent or its branch line -> `SwitchTo` pushed to the tmux plugin.
+- Width adapts; labels and branches are truncated with an ellipsis.
 
 ## Repo layout
 

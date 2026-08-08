@@ -24,16 +24,38 @@ const TICK: Duration = Duration::from_millis(100);
 /// Title plus horizontal rule.
 const HEADER_HEIGHT: u16 = 2;
 
+/// A rendered line. Agents occupy two rows when they carry a branch, and sessions
+/// are separated by a blank row.
 enum Row {
 	Session(String),
 	Agent(Agent),
+	Branch(Agent),
+	Blank,
 }
 
 impl Row {
+	/// Pane of a selectable row. Only the agent line itself takes the cursor.
 	fn pane_id(&self) -> Option<&str> {
 		match self {
 			Row::Agent(a) => a.pane_ref.as_ref().map(|p| p.pane.as_str()),
-			Row::Session(_) => None,
+			_ => None,
+		}
+	}
+
+	/// Pane a click on this row refers to. The branch line belongs to its agent.
+	fn click_pane_id(&self) -> Option<&str> {
+		match self {
+			Row::Agent(a) | Row::Branch(a) => a.pane_ref.as_ref().map(|p| p.pane.as_str()),
+			_ => None,
+		}
+	}
+
+	/// Session this row belongs to, used for the focused session block highlight.
+	fn session(&self) -> Option<&str> {
+		match self {
+			Row::Session(name) => Some(name.as_str()),
+			Row::Agent(a) | Row::Branch(a) => a.pane_ref.as_ref().map(|p| p.session.as_str()),
+			Row::Blank => None,
 		}
 	}
 }
@@ -42,6 +64,7 @@ pub struct Ui {
 	state: AppState,
 	rows: Vec<Row>,
 	selected_pane: Option<String>,
+	focused: Option<PaneRef>,
 	has_focus: bool,
 	tick: usize,
 	scroll: usize,
@@ -53,6 +76,7 @@ impl Ui {
 			state,
 			rows: Vec::new(),
 			selected_pane: None,
+			focused: None,
 			has_focus: false,
 			tick: 0,
 			scroll: 0,
@@ -61,11 +85,21 @@ impl Ui {
 
 	fn rebuild_rows(&mut self) {
 		let snapshot = self.state.snapshot();
+		self.focused = snapshot.focused;
 		let mut rows = Vec::new();
-		for group in snapshot.sessions {
+		for (index, group) in snapshot.sessions.into_iter().enumerate() {
+			if index > 0 {
+				rows.push(Row::Blank);
+			}
 			rows.push(Row::Session(group.session));
 			for agent in group.agents {
-				rows.push(Row::Agent(agent));
+				let has_branch = !agent.branch.is_empty();
+				if has_branch {
+					rows.push(Row::Agent(agent.clone()));
+					rows.push(Row::Branch(agent));
+				} else {
+					rows.push(Row::Agent(agent));
+				}
 			}
 		}
 		self.rows = rows;
@@ -132,8 +166,9 @@ impl Ui {
 		let Some(row) = self.rows.get(idx) else {
 			return;
 		};
-		let Row::Agent(agent) = row else {
-			return;
+		let agent = match row {
+			Row::Agent(agent) | Row::Branch(agent) => agent,
+			_ => return,
 		};
 		let Some(pane_ref) = agent.pane_ref.clone() else {
 			return;
@@ -188,6 +223,19 @@ impl Ui {
 		);
 	}
 
+	/// Background for a row: the focused session gets a block highlight, and the
+	/// agent sitting in the focused pane gets the next lighter shade on top of it.
+	fn row_background(&self, row: &Row) -> Option<ratatui::style::Color> {
+		let focused = self.focused.as_ref()?;
+		if row.click_pane_id() == Some(focused.pane.as_str()) {
+			return Some(theme::BG2);
+		}
+		if row.session() == Some(focused.session.as_str()) {
+			return Some(theme::BG1);
+		}
+		None
+	}
+
 	fn render_row(
 		&self,
 		row: &Row,
@@ -195,20 +243,27 @@ impl Ui {
 		selected: Option<usize>,
 		width: usize,
 	) -> Line<'static> {
-		match row {
-			Row::Session(name) => Line::from(vec![
-				Span::raw(" "),
+		let background = self.row_background(row);
+		let base = match background {
+			Some(bg) => Style::default().bg(bg),
+			None => Style::default(),
+		};
+
+		let spans = match row {
+			Row::Blank => Vec::new(),
+			Row::Session(name) => vec![
+				Span::styled(" ", base),
 				Span::styled(
 					truncate(name, width.saturating_sub(1)),
-					Style::default().fg(theme::AQUA).bold(),
+					base.fg(theme::AQUA).bold(),
 				),
-			]),
+			],
 			Row::Agent(agent) => {
 				let is_selected = selected == Some(idx);
 				let cursor = if is_selected && self.has_focus {
-					Span::styled("=>", Style::default().fg(theme::BLUE).bold())
+					Span::styled("=>", base.fg(theme::BLUE).bold())
 				} else {
-					Span::raw("  ")
+					Span::styled("  ", base)
 				};
 				let (glyph, glyph_style) = self.glyph(agent.state);
 				let window = agent
@@ -228,21 +283,33 @@ impl Ui {
 				// cursor(2) + space + glyph(1) + space + window + space
 				let used = 2 + 1 + 1 + 1 + window.len() + 1;
 				let text = truncate(&label, width.saturating_sub(used));
-				let mut style = Style::default().fg(theme::FG);
-				if is_selected {
-					style = style.bg(theme::BG1);
-				}
-				Line::from(vec![
+				vec![
 					cursor,
-					Span::raw(" "),
-					Span::styled(glyph, glyph_style),
-					Span::raw(" "),
-					Span::styled(window, Style::default().fg(theme::GRAY)),
-					Span::raw(" "),
-					Span::styled(text, style),
-				])
+					Span::styled(" ", base),
+					Span::styled(glyph, glyph_style.patch(base)),
+					Span::styled(" ", base),
+					Span::styled(window, base.fg(theme::GRAY)),
+					Span::styled(" ", base),
+					Span::styled(text, base.fg(theme::FG)),
+				]
 			}
-		}
+			Row::Branch(agent) => {
+				// Nerd Font glyphs: a plain branch, or a distinct one for a linked
+				// worktree so it is obvious which checkout the agent works in.
+				let glyph = if agent.worktree { "\u{ec7e}" } else { "\u{ec6f}" };
+				// Aligns the glyph under the start of the label above.
+				let indent = 7;
+				let text = truncate(&agent.branch, width.saturating_sub(indent + 2));
+				vec![
+					Span::styled(" ".repeat(indent), base),
+					Span::styled(glyph, base.fg(theme::GRAY)),
+					Span::styled(" ", base),
+					Span::styled(text, base.fg(theme::GRAY)),
+				]
+			}
+		};
+
+		Line::from(pad_to_width(spans, width, base))
 	}
 
 	fn glyph(&self, state: i32) -> (String, Style) {
@@ -258,6 +325,15 @@ impl Ui {
 			_ => ("○".to_string(), Style::default().fg(theme::GRAY)),
 		}
 	}
+}
+
+/// Fill the rest of the line so that a row background spans the full width.
+fn pad_to_width(mut spans: Vec<Span<'static>>, width: usize, base: Style) -> Vec<Span<'static>> {
+	let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+	if used < width {
+		spans.push(Span::styled(" ".repeat(width - used), base));
+	}
+	spans
 }
 
 fn truncate(text: &str, max: usize) -> String {
