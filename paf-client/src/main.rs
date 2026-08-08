@@ -27,6 +27,11 @@ enum Cmd {
 		#[arg(long)]
 		pane: Option<String>,
 	},
+	/// Report that a pane lost focus, including the terminal window losing focus.
+	Blur {
+		#[arg(long)]
+		pane: Option<String>,
+	},
 	/// Report an agent state transition.
 	State {
 		#[arg(long, value_enum)]
@@ -90,6 +95,17 @@ async fn main() -> Result<()> {
 				.report_focus(FocusEvent {
 					pane_ref: Some(pane_ref),
 					timestamp_ms: now_ms(),
+					blurred: false,
+				})
+				.await?;
+		}
+		Cmd::Blur { pane } => {
+			let pane_ref = resolve_pane(pane.as_deref())?;
+			client
+				.report_focus(FocusEvent {
+					pane_ref: Some(pane_ref),
+					timestamp_ms: now_ms(),
+					blurred: true,
 				})
 				.await?;
 		}

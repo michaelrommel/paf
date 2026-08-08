@@ -22,9 +22,20 @@ export PAF_CLIENT="${PAF_CLIENT:-$(
 tmux set-environment -g PAF_CLIENT "$PAF_CLIENT"
 
 # Focus reporting. run-shell -b keeps tmux responsive while the report is in flight.
-for hook in after-select-pane after-select-window client-session-changed pane-focus-in; do
+# tmux expands #{pane_id} in the hook command, which matters for the pane hooks:
+# the pane that gained or lost focus is not necessarily the active one by the time
+# the script runs.
+for hook in after-select-pane after-select-window client-session-changed; do
 	tmux set-hook -g "$hook" "run-shell -b '$SCRIPTS/report-focus.sh'"
 done
+tmux set-hook -g pane-focus-in "run-shell -b '$SCRIPTS/report-focus.sh #{pane_id}'"
+
+# Fires when another pane takes over and, crucially, when the terminal window itself
+# loses focus. Without this the daemon would think you are still watching a pane
+# while you are in another application, and would suppress the completion chime.
+# Requires `set -g focus-events on`.
+tmux set-hook -g pane-focus-out "run-shell -b '$SCRIPTS/report-blur.sh #{pane_id}'"
+tmux set-option -g focus-events on
 
 # Single background listener per tmux server.
 tmux run-shell -b "$SCRIPTS/listen.sh"

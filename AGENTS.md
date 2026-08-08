@@ -81,7 +81,8 @@ heal on the next click.
 The daemon plays `sounds/done.wav` on a real transition into `DONE`. Repeated `DONE`
 reports for an already-done agent stay silent, and simultaneous completions collapse into
 a single chime via a 1.5 s debounce. An agent that settles while its own pane is focused
-goes straight to `IDLE` and does not chime.
+goes straight to `IDLE` and does not chime, since the user is already looking at it. See
+the focus model above for how "focused" is kept honest when the terminal is not in front.
 
 The player is autodetected in order: `paplay`, `pw-play`, `aplay`, `play`, `ffplay`. Under
 WSL, `paplay` reaches the Windows audio device through WSLg's PulseAudio server. The sound
@@ -116,6 +117,32 @@ on its own.
 `DONE -> IDLE` is a **daemon-side** transition driven by `ReportFocus`: when the focused
 pane matches an agent that is `DONE`, the daemon marks it seen. The pi extension never
 needs to know about focus.
+
+## Focus model
+
+The daemon tracks at most one focused pane, fed entirely by the tmux plugin.
+
+| tmux hook              | reports                        |
+|------------------------|--------------------------------|
+| `pane-focus-in`        | `focus --pane #{pane_id}`      |
+| `after-select-pane`    | `focus` (active pane)          |
+| `after-select-window`  | `focus` (active pane)          |
+| `client-session-changed` | `focus` (active pane)        |
+| `pane-focus-out`       | `blur --pane #{pane_id}`       |
+
+`pane-focus-out` is the important one. tmux fires it not only when another pane takes
+over but also when the **terminal window itself** loses focus, which is the only way the
+daemon can distinguish "watching that pane" from "away in another application". Without
+it, leaving WezTerm for a browser would still look like the agent's pane is focused and
+the completion chime would be wrongly suppressed. This requires `focus-events on`, which
+`paf.tmux` sets.
+
+tmux gives no ordering guarantee between the focus-out of the old pane and the focus-in
+of the new one, so a blur only clears the focus when it names the pane the daemon still
+believes is focused. A late blur for a pane that has already been superseded is ignored.
+
+Hooks pass `#{pane_id}` explicitly where the pane matters, because by the time the
+backgrounded script runs the active pane may already be a different one.
 
 ## Architecture decision: daemon == sidebar process
 

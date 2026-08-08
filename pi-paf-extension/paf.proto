@@ -41,6 +41,11 @@ message AgentStateUpdate {
 message FocusEvent {
 	PaneRef pane_ref = 1;
 	int64 timestamp_ms = 2;
+	// True when this pane *lost* focus rather than gained it. Set by the tmux
+	// `pane-focus-out` hook, which also fires when the terminal window itself loses
+	// focus, so the daemon can tell "looking at another pane" from "away entirely".
+	// The pane is carried along so that a late blur cannot clobber a newer focus.
+	bool blurred = 3;
 }
 
 message Ack {
