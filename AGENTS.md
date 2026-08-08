@@ -282,7 +282,7 @@ paf/
 ├── paf-client/
 ├── pi-paf-extension/       TypeScript pi extension (index.ts + synced paf.proto)
 ├── tmux-plugin/            paf.tmux + scripts
-├── assets/                 paf.svg logo and notification sounds
+├── assets/                 paf.svg logo, done.wav and request.wav
 └── LICENSE
 ```
 

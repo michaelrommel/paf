@@ -77,8 +77,8 @@ fn sound_path() -> Option<PathBuf> {
 
 	candidates
 		.into_iter()
-		.flat_map(|dir| [dir.join("done.wav"), dir.join("done.flac")])
-		.find(|p| p.is_file())
+		.map(|dir| dir.join("done.wav"))
+		.find(|path| path.is_file())
 }
 
 /// Pick an audio player. `PAF_SOUND_CMD` overrides and receives the file as last argument.
