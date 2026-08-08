@@ -128,6 +128,22 @@ fact the last thing the agent did, `agent_settled` follows immediately and wins.
 Unlike `DONE`, focusing the pane does **not** clear `NEEDS_ATTENTION`: the question stays
 pending until it is actually answered. Focus only suppresses the sound.
 
+## Sessions without agents
+
+The sidebar lists **every** tmux session, not only those running an agent, so a session
+you started and forgot is still visible. The tmux plugin reports the whole list rather
+than deltas, on a spread of session and window hooks plus a 30 s timer in `listen.sh`.
+Sending the list whole means a hook that never fires can only delay an update, never
+corrupt one, which matters because hook names differ between tmux versions. Unknown hook
+names are tolerated rather than fatal.
+
+The daemon merges that list with the agents it knows: a session with no agents still gets
+a group, and an agent whose session has not been reported still gets one, so neither
+source failing can hide the other.
+
+A session row is selectable and activating it sends a `SwitchTo` with an empty pane,
+which `paf-client` treats as "switch to the session and leave the window and pane alone".
+
 ## Identity model
 
 tmux pane ids (`%42`) are unique per tmux server and are the **primary key** for an agent.
@@ -210,6 +226,7 @@ The daemon tracks at most one focused pane, fed entirely by the tmux plugin.
 | `client-session-changed` | `focus` (active pane)        |
 | `pane-focus-out`       | `blur --pane #{hook_pane}`     |
 | `pane-exited`          | `gone --pane #{hook_pane}`     |
+| session/window changes | `sessions` (the full list)     |
 
 `pane-focus-out` is the important one. tmux fires it not only when another pane takes
 over but also when the **terminal window itself** loses focus, which is the only way the

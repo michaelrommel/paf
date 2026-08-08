@@ -61,6 +61,20 @@ message Ack {
 	string message = 2;
 }
 
+// A tmux session as the server currently sees it, whether or not any agent runs
+// in it. Reported wholesale by the tmux plugin so the list cannot drift.
+message TmuxSession {
+	string name = 1;
+	uint32 windows = 2;
+	uint32 panes = 3;
+	bool attached = 4;
+}
+
+message SessionList {
+	repeated TmuxSession sessions = 1;
+	int64 timestamp_ms = 2;
+}
+
 enum ClientKind {
 	CLIENT_KIND_UNSPECIFIED = 0;
 	// The tmux plugin. Receives SwitchTo commands.
@@ -107,6 +121,11 @@ message Agent {
 message SessionGroup {
 	string session = 1;
 	repeated Agent agents = 2;
+	// Zero when the tmux plugin has not reported yet, for example just after the
+	// daemon restarted.
+	uint32 windows = 3;
+	uint32 panes = 4;
+	bool attached = 5;
 }
 
 message Snapshot {
@@ -120,6 +139,10 @@ service Paf {
 
 	// Reported by the tmux plugin on every focus change.
 	rpc ReportFocus(FocusEvent) returns (Ack);
+
+	// The full set of tmux sessions, so the sidebar can show sessions that have no
+	// agent in them. Replaces the previous list outright.
+	rpc ReportSessions(SessionList) returns (Ack);
 
 	// Long lived stream, daemon pushes commands to the tmux plugin.
 	rpc Subscribe(SubscribeRequest) returns (stream Command);

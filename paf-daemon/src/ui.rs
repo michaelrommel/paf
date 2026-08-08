@@ -28,26 +28,41 @@ const FOOTER_HEIGHT: u16 = 1;
 /// Separator between the parts of the title and the footer.
 const DOT: &str = " · ";
 
-/// A rendered line. Agents occupy two rows when they carry a branch, and sessions
-/// are separated by a blank row.
+/// A rendered line. Agents occupy two rows when they carry a branch, sessions
+/// carry a counts line, and sessions are separated by a blank row.
 enum Row {
 	Session(String),
+	SessionMeta { session: String, text: String },
 	Agent(Agent),
 	Branch(Agent),
 	Blank,
 }
 
 impl Row {
-	/// Pane of a selectable row. Only the agent line itself takes the cursor.
-	fn pane_id(&self) -> Option<&str> {
+	/// Identifies a selectable row. Agents and sessions can both take the cursor;
+	/// their secondary lines cannot.
+	fn key(&self) -> Option<String> {
 		match self {
-			Row::Agent(a) => a.pane_ref.as_ref().map(|p| p.pane.as_str()),
+			Row::Agent(a) => a.pane_ref.as_ref().map(|p| format!("pane:{}", p.pane)),
+			Row::Session(name) => Some(format!("session:{name}")),
 			_ => None,
 		}
 	}
 
-	/// Pane a click on this row refers to. The branch line belongs to its agent.
-	fn click_pane_id(&self) -> Option<&str> {
+	/// The row a click refers to. Secondary lines belong to the row above them.
+	fn click_key(&self) -> Option<String> {
+		match self {
+			Row::Agent(a) | Row::Branch(a) => {
+				a.pane_ref.as_ref().map(|p| format!("pane:{}", p.pane))
+			}
+			Row::Session(name) => Some(format!("session:{name}")),
+			Row::SessionMeta { session, .. } => Some(format!("session:{session}")),
+			Row::Blank => None,
+		}
+	}
+
+	/// Pane this row belongs to, for the focused agent highlight.
+	fn pane(&self) -> Option<&str> {
 		match self {
 			Row::Agent(a) | Row::Branch(a) => a.pane_ref.as_ref().map(|p| p.pane.as_str()),
 			_ => None,
@@ -58,16 +73,24 @@ impl Row {
 	fn session(&self) -> Option<&str> {
 		match self {
 			Row::Session(name) => Some(name.as_str()),
+			Row::SessionMeta { session, .. } => Some(session.as_str()),
 			Row::Agent(a) | Row::Branch(a) => a.pane_ref.as_ref().map(|p| p.session.as_str()),
 			Row::Blank => None,
 		}
 	}
 }
 
+/// "2 windows, 3 panes", with singulars where they read better.
+fn counts_text(windows: u32, panes: u32) -> String {
+	let w = if windows == 1 { "window" } else { "windows" };
+	let p = if panes == 1 { "pane" } else { "panes" };
+	format!("{windows} {w}, {panes} {p}")
+}
+
 pub struct Ui {
 	state: AppState,
 	rows: Vec<Row>,
-	selected_pane: Option<String>,
+	selected: Option<String>,
 	focused: Option<PaneRef>,
 	has_focus: bool,
 	tick: usize,
@@ -81,7 +104,7 @@ impl Ui {
 		Self {
 			state,
 			rows: Vec::new(),
-			selected_pane: None,
+			selected: None,
 			focused: None,
 			has_focus: false,
 			tick: 0,
@@ -98,7 +121,12 @@ impl Ui {
 			if index > 0 {
 				rows.push(Row::Blank);
 			}
+			let session = group.session.clone();
 			rows.push(Row::Session(group.session));
+			rows.push(Row::SessionMeta {
+				session,
+				text: counts_text(group.windows, group.panes),
+			});
 			for agent in group.agents {
 				let has_branch = !agent.branch.is_empty();
 				if has_branch {
@@ -111,40 +139,40 @@ impl Ui {
 		}
 		self.rows = rows;
 
-		// Drop a selection whose pane disappeared, then fall back to the first agent.
+		// Drop a selection whose row disappeared, then fall back to the first one.
 		let still_there = self
-			.selected_pane
+			.selected
 			.as_deref()
-			.is_some_and(|p| self.rows.iter().any(|r| r.pane_id() == Some(p)));
+			.is_some_and(|k| self.rows.iter().any(|r| r.key().as_deref() == Some(k)));
 		if !still_there {
-			self.selected_pane = self
-				.rows
-				.iter()
-				.find_map(|r| r.pane_id().map(str::to_owned));
+			self.selected = self.rows.iter().find_map(|r| r.key());
 		}
 	}
 
 	fn selected_index(&self) -> Option<usize> {
-		let pane = self.selected_pane.as_deref()?;
-		self.rows.iter().position(|r| r.pane_id() == Some(pane))
+		let key = self.selected.as_deref()?;
+		self.rows
+			.iter()
+			.position(|r| r.key().as_deref() == Some(key))
 	}
 
 	fn move_selection(&mut self, delta: isize) {
-		let agent_rows: Vec<usize> = (0..self.rows.len())
-			.filter(|&i| self.rows[i].pane_id().is_some())
+		let selectable: Vec<usize> = (0..self.rows.len())
+			.filter(|&i| self.rows[i].key().is_some())
 			.collect();
-		if agent_rows.is_empty() {
+		if selectable.is_empty() {
 			return;
 		}
 		let current = self
 			.selected_index()
-			.and_then(|idx| agent_rows.iter().position(|&i| i == idx))
+			.and_then(|idx| selectable.iter().position(|&i| i == idx))
 			.unwrap_or(0) as isize;
-		let next = (current + delta).clamp(0, agent_rows.len() as isize - 1) as usize;
-		self.selected_pane = self.rows[agent_rows[next]].pane_id().map(str::to_owned);
+		let next = (current + delta).clamp(0, selectable.len() as isize - 1) as usize;
+		self.selected = self.rows[selectable[next]].key();
 	}
 
 	fn activate(&self, pane_ref: PaneRef) {
+		tracing::debug!(session = %pane_ref.session, pane = %pane_ref.pane, "switch requested");
 		self.state.broadcast(Command {
 			command: Some(command::Command::SwitchTo(SwitchTo {
 				pane_ref: Some(pane_ref),
@@ -158,10 +186,27 @@ impl Ui {
 		let Some(idx) = self.selected_index() else {
 			return;
 		};
-		if let Row::Agent(agent) = &self.rows[idx]
-			&& let Some(pane_ref) = agent.pane_ref.clone()
-		{
-			self.activate(pane_ref);
+		self.activate_row(&self.rows[idx]);
+	}
+
+	/// Agents switch to their pane; a session switches to the session itself,
+	/// leaving tmux to pick whichever window and pane were last active there.
+	fn activate_row(&self, row: &Row) {
+		match row {
+			Row::Agent(agent) | Row::Branch(agent) => {
+				if let Some(pane_ref) = agent.pane_ref.clone() {
+					self.activate(pane_ref);
+				}
+			}
+			Row::Session(name) => self.activate(PaneRef {
+				session: name.clone(),
+				..Default::default()
+			}),
+			Row::SessionMeta { session, .. } => self.activate(PaneRef {
+				session: session.clone(),
+				..Default::default()
+			}),
+			Row::Blank => {}
 		}
 	}
 
@@ -177,15 +222,11 @@ impl Ui {
 		let Some(row) = self.rows.get(idx) else {
 			return;
 		};
-		let agent = match row {
-			Row::Agent(agent) | Row::Branch(agent) => agent,
-			_ => return,
-		};
-		let Some(pane_ref) = agent.pane_ref.clone() else {
+		let Some(key) = row.click_key() else {
 			return;
 		};
-		self.selected_pane = Some(pane_ref.pane.clone());
-		self.activate(pane_ref);
+		self.selected = Some(key);
+		self.activate_row(row);
 	}
 
 	fn clamp_scroll(&mut self, viewport: usize) {
@@ -214,7 +255,12 @@ impl Ui {
 		let width = area.width as usize;
 		let mut lines = Vec::with_capacity(area.height as usize);
 
-		let agents = self.rows.iter().filter(|r| r.pane_id().is_some()).count();
+		// Agent rows only: a branch line shares the pane and would double count.
+		let agents = self
+			.rows
+			.iter()
+			.filter(|r| matches!(r, Row::Agent(_)))
+			.count();
 		lines.push(Line::from(vec![
 			Span::raw(" "),
 			Span::styled(
@@ -262,7 +308,7 @@ impl Ui {
 	/// agent sitting in the focused pane gets the next lighter shade on top of it.
 	fn row_background(&self, row: &Row) -> Option<ratatui::style::Color> {
 		let focused = self.focused.as_ref()?;
-		if row.click_pane_id() == Some(focused.pane.as_str()) {
+		if row.pane() == Some(focused.pane.as_str()) {
 			return Some(theme::BG2);
 		}
 		if row.session() == Some(focused.session.as_str()) {
@@ -286,13 +332,34 @@ impl Ui {
 
 		let spans = match row {
 			Row::Blank => Vec::new(),
-			Row::Session(name) => vec![
-				Span::styled(" ", base),
-				Span::styled(
-					truncate(name, width.saturating_sub(1)),
-					base.fg(theme::AQUA).bold(),
-				),
-			],
+			Row::Session(name) => {
+				let is_selected = selected == Some(idx);
+				let cursor = if is_selected && self.has_focus {
+					Span::styled("=>", base.fg(theme::BLUE).bold())
+				} else {
+					Span::styled("  ", base)
+				};
+				vec![
+					cursor,
+					Span::styled(" ", base),
+					Span::styled(
+						truncate(name, width.saturating_sub(3)),
+						base.fg(theme::AQUA).bold(),
+					),
+				]
+			}
+			Row::SessionMeta { text, .. } => {
+				// Subdued, like the version footer: present but not competing with
+				// the agents for attention.
+				let indent = 5;
+				vec![
+					Span::styled(" ".repeat(indent), base),
+					Span::styled(
+						truncate(text, width.saturating_sub(indent)),
+						base.fg(theme::GRAY),
+					),
+				]
+			}
 			Row::Agent(agent) => {
 				let is_selected = selected == Some(idx);
 				let cursor = if is_selected && self.has_focus {

@@ -1,5 +1,6 @@
 use paf_proto::v1::{
-	Ack, AgentStateUpdate, Command, FocusEvent, Snapshot, SnapshotRequest, SubscribeRequest,
+	Ack, AgentStateUpdate, Command, FocusEvent, SessionList, Snapshot, SnapshotRequest,
+	SubscribeRequest,
 	paf_server::{Paf, PafServer},
 };
 use tokio::sync::mpsc;
@@ -33,6 +34,19 @@ impl Paf for PafService {
 		let event = request.into_inner();
 		tracing::debug!(?event, "focus");
 		self.state.apply_focus(event);
+		Ok(Response::new(Ack {
+			ok: true,
+			message: String::new(),
+		}))
+	}
+
+	async fn report_sessions(
+		&self,
+		request: Request<SessionList>,
+	) -> Result<Response<Ack>, Status> {
+		let list = request.into_inner();
+		tracing::debug!(count = list.sessions.len(), "session list");
+		self.state.apply_sessions(list);
 		Ok(Response::new(Ack {
 			ok: true,
 			message: String::new(),

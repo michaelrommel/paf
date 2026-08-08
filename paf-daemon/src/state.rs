@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use paf_proto::v1::{
-	Agent, AgentState, AgentStateUpdate, Command, FocusEvent, PaneRef, SessionGroup, Snapshot,
+	Agent, AgentState, AgentStateUpdate, Command, FocusEvent, PaneRef, SessionGroup, SessionList,
+	Snapshot, TmuxSession,
 };
 use tokio::sync::{Notify, mpsc};
 
@@ -13,6 +14,8 @@ use tokio::sync::{Notify, mpsc};
 #[derive(Default)]
 pub struct Inner {
 	agents: BTreeMap<String, Agent>,
+	/// Every tmux session, agent or not, as last reported by the plugin.
+	sessions: BTreeMap<String, TmuxSession>,
 	focused: Option<PaneRef>,
 	subscribers: HashMap<String, mpsc::Sender<Command>>,
 }
@@ -154,9 +157,31 @@ impl AppState {
 		self.touch();
 	}
 
+	/// Replace the known tmux sessions.
+	///
+	/// Sent as a complete list rather than deltas, so a missed hook cannot leave a
+	/// session behind that no longer exists.
+	pub fn apply_sessions(&self, list: SessionList) {
+		{
+			let mut inner = self.inner.lock().unwrap();
+			inner.sessions = list
+				.sessions
+				.into_iter()
+				.map(|session| (session.name.clone(), session))
+				.collect();
+		}
+		self.touch();
+	}
+
 	pub fn snapshot(&self) -> Snapshot {
 		let inner = self.inner.lock().unwrap();
 		let mut groups: BTreeMap<String, Vec<Agent>> = BTreeMap::new();
+		// Every tmux session gets a group, so sessions without agents are visible.
+		for name in inner.sessions.keys() {
+			groups.entry(name.clone()).or_default();
+		}
+		// An agent whose session the plugin has not reported still gets one, which
+		// keeps agents visible if the session list is stale or missing.
 		for agent in inner.agents.values() {
 			let session = agent
 				.pane_ref
@@ -175,7 +200,14 @@ impl AppState {
 						p.map(|p| p.pane.clone()).unwrap_or_default(),
 					)
 				});
-				SessionGroup { session, agents }
+				let meta = inner.sessions.get(&session);
+				SessionGroup {
+					session,
+					agents,
+					windows: meta.map(|m| m.windows).unwrap_or(0),
+					panes: meta.map(|m| m.panes).unwrap_or(0),
+					attached: meta.is_some_and(|m| m.attached),
+				}
 			})
 			.collect();
 		Snapshot {
@@ -200,6 +232,7 @@ impl AppState {
 			let inner = self.inner.lock().unwrap();
 			inner.subscribers.values().cloned().collect()
 		};
+		tracing::debug!(subscribers = senders.len(), "broadcast");
 		for tx in senders {
 			let command = command.clone();
 			tokio::spawn(async move {

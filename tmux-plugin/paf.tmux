@@ -44,5 +44,20 @@ tmux set-option -g focus-events on
 # never gets the chance, and the entry would linger in the sidebar forever.
 tmux set-hook -g pane-exited "run-shell -b '$SCRIPTS/report-gone.sh #{hook_pane}'"
 
+# The full tmux session list, so sessions without any agent are still visible.
+# The list is sent whole rather than as deltas, so a hook that does not fire can
+# only delay the update. listen.sh refreshes on a slow timer as a backstop.
+#
+# Hook names vary between tmux versions, so an unknown one must not abort the
+# rest of this script.
+for hook in session-created session-closed session-renamed \
+	after-new-session after-new-window after-kill-pane after-split-window \
+	after-rename-session client-session-changed window-linked window-unlinked; do
+	tmux set-hook -ga "$hook" "run-shell -b '$SCRIPTS/report-sessions.sh'" 2>/dev/null || true
+done
+
+# Seed the list immediately, rather than waiting for the first hook.
+tmux run-shell -b "$SCRIPTS/report-sessions.sh"
+
 # Single background listener per tmux server.
 tmux run-shell -b "$SCRIPTS/listen.sh"

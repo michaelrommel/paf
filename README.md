@@ -35,16 +35,21 @@ the right pane on a click.
 ## The sidebar
 
 ```
- PAF (Puny Agent Fleet) · 3 agents
+ PAF (Puny Agent Fleet) · 2 agents
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
- fleetsuite
+   fleetshell                          <- a session with no agent in it
+     1 window, 1 pane
+
+   fleetsuite
+     1 window, 1 pane
    ○ 1 fleetsuite
         main
-                                      <- blank line between sessions
- paf                                  <- session of the focused pane
-   ⣽ 1 paf                            <- the focused pane itself
+
+=> paf-project                         <- session of the focused pane
+     4 windows, 6 panes
+   ⣽ 3 paf                             <- the focused pane itself
         main
-   ● 2 logsanitiz
+   ● 4 logsanitiz
         feature/very-long-branch-…
 
               v0.1.0 · 752b8c4
@@ -65,8 +70,11 @@ focused goes straight to idle without a chime, because you were already watching
 ## Features
 
 - **Live status per agent**, pushed by a pi extension rather than polled
+- **Every tmux session listed**, agent or not, with its window and pane counts, so a
+  session you forgot about is still in front of you
 - **Grouped by tmux session**, with the git branch under each agent
-- **Click or `Enter` to jump** to that pane: tmux switches and the terminal is raised
+- **Click or `Enter` to jump**: an agent switches to its pane, a session switches to the
+  session; either way the terminal is raised
 - **Completion chime**, debounced, and suppressed when you are already watching
 - **Survives restarts**: agents re-announce themselves when the daemon comes back
 - **Heals renames**: renaming a tmux session or window is picked up automatically

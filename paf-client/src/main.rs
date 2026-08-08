@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::process::Command as ProcCommand;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use paf_proto::v1::{
-	AgentState, AgentStateUpdate, ClientKind, FocusEvent, PaneRef, SnapshotRequest,
-	SubscribeRequest, command, paf_client::PafClient,
+	AgentState, AgentStateUpdate, ClientKind, FocusEvent, PaneRef, SessionList, SnapshotRequest,
+	SubscribeRequest, TmuxSession, command, paf_client::PafClient,
 };
 
 const DEFAULT_ADDR: &str = "127.0.0.1:7878";
@@ -65,6 +66,8 @@ enum Cmd {
 		#[arg(long, default_value = "tmux-plugin")]
 		client_id: String,
 	},
+	/// Report every tmux session, so the sidebar can show ones without agents.
+	Sessions,
 	/// Print the daemon state as debug output.
 	Snapshot,
 }
@@ -177,6 +180,14 @@ async fn main() -> Result<()> {
 				})
 				.await?;
 		}
+		Cmd::Sessions => {
+			client
+				.report_sessions(SessionList {
+					sessions: list_sessions()?,
+					timestamp_ms: now_ms(),
+				})
+				.await?;
+		}
 		Cmd::Snapshot => {
 			let snapshot = client.get_snapshot(SnapshotRequest {}).await?.into_inner();
 			println!("{snapshot:#?}");
@@ -213,6 +224,55 @@ fn resolve_pane(pane: Option<&str>) -> Result<PaneRef> {
 	})
 }
 
+/// Enumerate every tmux session with its window and pane counts.
+///
+/// Two calls: tmux reports `session_windows` directly but has no per-session pane
+/// count, so the panes are listed across all sessions and tallied.
+fn list_sessions() -> Result<Vec<TmuxSession>> {
+	let output = ProcCommand::new("tmux")
+		.args([
+			"list-sessions",
+			"-F",
+			"#{session_name}\t#{session_windows}\t#{session_attached}",
+		])
+		.output()
+		.context("failed to run tmux list-sessions")?;
+	if !output.status.success() {
+		// No server running means no sessions, which is not an error.
+		return Ok(Vec::new());
+	}
+
+	let panes = ProcCommand::new("tmux")
+		.args(["list-panes", "-a", "-F", "#{session_name}"])
+		.output()
+		.context("failed to run tmux list-panes")?;
+	let mut pane_counts: HashMap<String, u32> = HashMap::new();
+	if panes.status.success() {
+		for line in String::from_utf8_lossy(&panes.stdout).lines() {
+			let name = line.trim();
+			if !name.is_empty() {
+				*pane_counts.entry(name.to_string()).or_default() += 1;
+			}
+		}
+	}
+
+	let mut sessions = Vec::new();
+	for line in String::from_utf8_lossy(&output.stdout).lines() {
+		let parts: Vec<&str> = line.split('\t').collect();
+		if parts.len() != 3 {
+			continue;
+		}
+		let name = parts[0].to_string();
+		sessions.push(TmuxSession {
+			windows: parts[1].parse().unwrap_or(0),
+			panes: pane_counts.get(&name).copied().unwrap_or(0),
+			attached: parts[2] != "0",
+			name,
+		});
+	}
+	Ok(sessions)
+}
+
 fn switch_to(pane_ref: &PaneRef) {
 	let run = |args: &[&str]| {
 		if let Err(err) = ProcCommand::new("tmux").args(args).status() {
@@ -220,6 +280,11 @@ fn switch_to(pane_ref: &PaneRef) {
 		}
 	};
 	run(&["switch-client", "-t", &pane_ref.session]);
+	// A session row carries no pane, and switching to the session is the whole
+	// request. Only drill down when an actual pane was named.
+	if pane_ref.pane.is_empty() {
+		return;
+	}
 	let window = format!("{}:{}", pane_ref.session, pane_ref.window);
 	run(&["select-window", "-t", &window]);
 	run(&["select-pane", "-t", &pane_ref.pane]);
