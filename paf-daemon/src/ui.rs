@@ -294,9 +294,22 @@ async fn run_loop(
 	terminal: &mut Terminal<CrosstermBackend<Stdout>>,
 ) -> anyhow::Result<()> {
 	let mut ui = Ui::new(state.clone());
-	let mut events = EventStream::new();
 	let mut ticker = tokio::time::interval(TICK);
 	let dirty = state.dirty.clone();
+
+	// Terminal events are pumped by a dedicated task. Polling `EventStream` directly
+	// from `select!` would drop the half-polled future on every spinner tick, which
+	// loses events. An mpsc receiver is cancel safe, so nothing is lost.
+	let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+	tokio::spawn(async move {
+		let mut events = EventStream::new();
+		while let Some(event) = events.next().await {
+			let Ok(event) = event else { continue };
+			if event_tx.send(event).is_err() {
+				break;
+			}
+		}
+	});
 
 	loop {
 		ui.rebuild_rows();
@@ -305,7 +318,7 @@ async fn run_loop(
 		tokio::select! {
 			_ = ticker.tick() => { ui.tick = ui.tick.wrapping_add(1); }
 			_ = dirty.notified() => {}
-			Some(Ok(event)) = events.next() => {
+			Some(event) = event_rx.recv() => {
 				match event {
 					Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
 						KeyCode::Char('q') => break,
@@ -321,8 +334,14 @@ async fn run_loop(
 						MouseEventKind::ScrollUp => ui.move_selection(-1),
 						_ => {}
 					},
-					Event::FocusGained => ui.has_focus = true,
-					Event::FocusLost => ui.has_focus = false,
+					Event::FocusGained => {
+						tracing::debug!("focus gained");
+						ui.has_focus = true;
+					}
+					Event::FocusLost => {
+						tracing::debug!("focus lost");
+						ui.has_focus = false;
+					}
 					Event::Resize(_, _) => {}
 					_ => {}
 				}
