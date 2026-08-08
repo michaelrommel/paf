@@ -54,6 +54,7 @@ impl AppState {
 					.focused
 					.as_ref()
 					.is_some_and(|f| f.pane == pane_ref.pane);
+				let known = inner.agents.contains_key(&key);
 				let entry = inner.agents.entry(key).or_insert_with(|| Agent {
 					pane_ref: Some(pane_ref.clone()),
 					state: AgentState::Idle as i32,
@@ -66,7 +67,15 @@ impl AppState {
 				});
 				entry.pane_ref = Some(pane_ref.clone());
 				let previous = entry.state;
-				entry.state = update.state;
+				// A resync re-announces the agent's own last reported state, which is
+				// stale by construction: the agent has no idea the daemon downgraded a
+				// DONE to IDLE when the user looked at its pane. So for an agent we
+				// already know, a resync refreshes the metadata only. For one we do not
+				// know it establishes the state, which is the whole point of it after
+				// the daemon has restarted.
+				if !(update.resync && known) {
+					entry.state = update.state;
+				}
 				if !update.label.is_empty() {
 					entry.label = update.label;
 				}

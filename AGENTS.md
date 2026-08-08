@@ -159,8 +159,16 @@ The extension follows its gRPC channel with `watchConnectivityState` and replays
 reported state whenever the channel returns to `READY`. A 60 s heartbeat re-announces as
 a backstop in case a transition is ever missed. Both paths set `resync` on the update.
 
-`resync` exists purely to keep the sidebar quiet: without it, restarting the daemon would
-replay every agent's `DONE` as a fresh transition and chime once per agent.
+`resync` exists to keep the sidebar quiet and honest. Without it, restarting the daemon
+would replay every agent's `DONE` as a fresh transition and chime once per agent.
+
+A resync also carries a state that is **stale by construction**: the agent reported `DONE`
+and has no idea the daemon later downgraded it to `IDLE` when the user looked at its pane.
+So for an agent the daemon already knows, a resync refreshes metadata only and leaves the
+state alone; the daemon is authoritative because only it knows about focus. For an agent
+it does not know, the resync establishes the state, which is the point of it after a
+restart. Without that rule the heartbeat resurrected the green unread dot within a minute
+of acknowledging it.
 
 The channel state is polled with `getConnectivityState(true)` so that it keeps trying to
 reconnect instead of parking in `IDLE` while no RPCs are in flight.
