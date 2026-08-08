@@ -36,6 +36,10 @@ message AgentStateUpdate {
 	int64 timestamp_ms = 5;
 	// Optional short detail line, e.g. the current tool name.
 	string detail = 6;
+	// True when the agent is re-announcing state it already reported, for example
+	// after the daemon restarted. Suppresses the completion chime so that restarting
+	// the sidebar does not replay every agent's DONE.
+	bool resync = 7;
 }
 
 message FocusEvent {

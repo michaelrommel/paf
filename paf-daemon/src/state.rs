@@ -78,8 +78,11 @@ impl AppState {
 				}
 
 				// Chime only on a real transition into Done that the user has not
-				// already been looking at.
-				chime = entry.state == AgentState::Done as i32 && previous != AgentState::Done as i32;
+				// already been looking at. A resync is an agent re-announcing itself
+				// after the daemon restarted, so it must stay silent.
+				chime = !update.resync
+					&& entry.state == AgentState::Done as i32
+					&& previous != AgentState::Done as i32;
 			}
 		}
 		if chime {

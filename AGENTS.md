@@ -114,6 +114,19 @@ PaneRef { session, window, window_name, pane }
 queued follow ups afterwards. `agent_settled` is the point where pi will not continue
 on its own.
 
+## Reconnection
+
+The daemon keeps no state across restarts, so agents have to re-announce themselves.
+The extension follows its gRPC channel with `watchConnectivityState` and replays the last
+reported state whenever the channel returns to `READY`. A 60 s heartbeat re-announces as
+a backstop in case a transition is ever missed. Both paths set `resync` on the update.
+
+`resync` exists purely to keep the sidebar quiet: without it, restarting the daemon would
+replay every agent's `DONE` as a fresh transition and chime once per agent.
+
+The channel state is polled with `getConnectivityState(true)` so that it keeps trying to
+reconnect instead of parking in `IDLE` while no RPCs are in flight.
+
 `DONE -> IDLE` is a **daemon-side** transition driven by `ReportFocus`: when the focused
 pane matches an agent that is `DONE`, the daemon marks it seen. The pi extension never
 needs to know about focus.
@@ -206,7 +219,7 @@ paf/
 
 ```bash
 cargo build --workspace --release    # needs protoc on PATH
-cd pi-paf-extension && npm install
+cd pi-paf-extension && npm install && npm run typecheck
 ```
 
 ## Install

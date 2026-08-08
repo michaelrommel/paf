@@ -125,6 +125,7 @@ async fn main() -> Result<()> {
 					agent_kind: kind,
 					timestamp_ms: now_ms(),
 					detail,
+					resync: false,
 				})
 				.await?;
 		}

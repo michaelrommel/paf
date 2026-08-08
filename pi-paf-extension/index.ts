@@ -11,6 +11,10 @@ const execFileAsync = promisify(execFile);
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PROTO_PATH = join(HERE, "paf.proto");
 const DEFAULT_ADDR = "127.0.0.1:7878";
+/** How long a single connectivity watch waits before it is re-armed. */
+const WATCH_TIMEOUT_MS = 30_000;
+/** Backstop re-announce interval, in case a state change is ever missed. */
+const HEARTBEAT_MS = 60_000;
 
 /** Mirrors paf.v1.AgentState. */
 const AgentState = {
@@ -41,6 +45,11 @@ class PafReporter {
 	private paneRef: PaneRef | null = null;
 	private label = "";
 	private detail = "";
+	/** Last state actually reported, replayed after the daemon comes back. */
+	private lastState: AgentStateName | null = null;
+	private wasDisconnected = true;
+	private closed = false;
+	private heartbeat: NodeJS.Timeout | null = null;
 
 	constructor(address: string) {
 		const definition = protoLoader.loadSync(PROTO_PATH, {
@@ -52,6 +61,46 @@ class PafReporter {
 		});
 		const proto = grpc.loadPackageDefinition(definition) as any;
 		this.client = new proto.paf.v1.Paf(address, grpc.credentials.createInsecure());
+		this.watchConnectivity();
+
+		// Safety net. The connectivity watch handles the normal daemon restart, but a
+		// slow re-announce is still better than an agent that is invisible forever.
+		this.heartbeat = setInterval(() => void this.resync(), HEARTBEAT_MS);
+		this.heartbeat.unref();
+	}
+
+	/**
+	 * Follow the channel through disconnect and reconnect.
+	 *
+	 * grpc-js reconnects on its own but the daemon keeps no state across restarts,
+	 * so a reconnect has to be followed by re-announcing this agent. Passing `true`
+	 * to getConnectivityState keeps the channel trying instead of parking in IDLE
+	 * while no RPCs are in flight.
+	 */
+	private watchConnectivity(): void {
+		if (this.closed) return;
+		const channel: grpc.Channel = this.client.getChannel();
+		const current = channel.getConnectivityState(true);
+
+		if (current === grpc.connectivityState.READY) {
+			if (this.wasDisconnected) {
+				this.wasDisconnected = false;
+				void this.resync();
+			}
+		} else {
+			this.wasDisconnected = true;
+		}
+
+		channel.watchConnectivityState(current, Date.now() + WATCH_TIMEOUT_MS, () => {
+			// Fires on any state change, and on the deadline. Either way, re-arm.
+			this.watchConnectivity();
+		});
+	}
+
+	/** Re-announce the last known state without retriggering the completion chime. */
+	private async resync(): Promise<void> {
+		if (this.closed || !this.lastState) return;
+		await this.report(this.lastState, true);
 	}
 
 	setLabel(label: string): void {
@@ -87,9 +136,10 @@ class PafReporter {
 		}
 	}
 
-	async report(state: AgentStateName): Promise<void> {
+	async report(state: AgentStateName, resync = false): Promise<void> {
 		const paneRef = await this.resolvePane();
 		if (!paneRef) return;
+		if (!resync) this.lastState = state;
 		this.client.reportAgentState(
 			{
 				paneRef,
@@ -98,14 +148,20 @@ class PafReporter {
 				agentKind: "pi",
 				timestampMs: Date.now().toString(),
 				detail: this.detail,
+				resync,
 			},
 			(_error: grpc.ServiceError | null) => {
-				// Daemon absent or restarting. Nothing to do, the next event retries.
+				// Daemon absent or restarting. The connectivity watch re-announces.
 			},
 		);
 	}
 
 	close(): void {
+		this.closed = true;
+		if (this.heartbeat) {
+			clearInterval(this.heartbeat);
+			this.heartbeat = null;
+		}
 		try {
 			this.client.close();
 		} catch {
