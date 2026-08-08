@@ -241,14 +241,15 @@ impl Ui {
 		while lines.len() + (FOOTER_HEIGHT as usize) < area.height as usize {
 			lines.push(Line::from(""));
 		}
+		let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+		let hash = env!("PAF_GIT_HASH");
+		let footer_width = version.chars().count() + DOT.chars().count() + hash.chars().count();
+		let pad = width.saturating_sub(footer_width) / 2;
 		lines.push(Line::from(vec![
-			Span::raw(" "),
-			Span::styled(
-				format!("v{}", env!("CARGO_PKG_VERSION")),
-				Style::default().fg(theme::GRAY),
-			),
-			Span::styled(DOT, Style::default().fg(theme::BG2)),
-			Span::styled(env!("PAF_GIT_HASH"), Style::default().fg(theme::BG2)),
+			Span::raw(" ".repeat(pad)),
+			Span::styled(version, Style::default().fg(theme::FG4)),
+			Span::styled(DOT, Style::default().fg(theme::BG3)),
+			Span::styled(hash, Style::default().fg(theme::GRAY)),
 		]));
 
 		frame.render_widget(
