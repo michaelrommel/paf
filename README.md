@@ -38,15 +38,15 @@ the right pane on a click.
  PAF (Puny Agent Fleet) · 2 agents
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
    fleetshell                          <- a session with no agent in it
-     1 window, 1 pane
+   1 window, 1 pane
 
    fleetsuite
-     1 window, 1 pane
+   1 window, 1 pane
    ○ 1 fleetsuite
         main
 
 => paf-project                         <- session of the focused pane
-     4 windows, 6 panes
+   4 windows, 6 panes
    ⣽ 3 paf                             <- the focused pane itself
         main
    ● 4 logsanitiz

@@ -141,6 +141,11 @@ The daemon merges that list with the agents it knows: a session with no agents s
 a group, and an agent whose session has not been reported still gets one, so neither
 source failing can hide the other.
 
+`paf-client listen` re-sends the list immediately after subscribing. Subscribing means the
+daemon is reachable, and it may be reachable because it just restarted with no idea which
+sessions exist, so this is the session equivalent of the agents' `resync`. Without it a
+restarted daemon showed zero counts and dropped agent-less sessions until the 30 s timer.
+
 A session row is selectable and activating it sends a `SwitchTo` with an empty pane,
 which `paf-client` treats as "switch to the session and leave the window and pane alone".
 

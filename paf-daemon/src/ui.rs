@@ -349,9 +349,9 @@ impl Ui {
 				]
 			}
 			Row::SessionMeta { text, .. } => {
-				// Subdued, like the version footer: present but not competing with
-				// the agents for attention.
-				let indent = 5;
+				// Subdued, like the version footer, and aligned with the session name
+				// above it: cursor(2) + space puts that name at column 3.
+				let indent = 3;
 				vec![
 					Span::styled(" ".repeat(indent), base),
 					Span::styled(

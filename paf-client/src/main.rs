@@ -159,6 +159,19 @@ async fn main() -> Result<()> {
 				})
 				.await?
 				.into_inner();
+
+			// Subscribing means the daemon is up, and it may be up because it just
+			// restarted with no idea which sessions exist. Seed it immediately
+			// rather than leaving the sidebar wrong until the next hook or timer.
+			if let Ok(sessions) = list_sessions() {
+				let _ = client
+					.report_sessions(SessionList {
+						sessions,
+						timestamp_ms: now_ms(),
+					})
+					.await;
+			}
+
 			while let Some(message) = stream.message().await? {
 				if let Some(command::Command::SwitchTo(switch)) = message.command
 					&& let Some(pane_ref) = switch.pane_ref
