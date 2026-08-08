@@ -25,9 +25,9 @@ the right pane on a click.
 ┌──────────────────────────────────────────────────────────────────────┐
 │  WezTerm Window                                                      │
 │  ┌──────────────┐  ┌────────────────────────────────────────────┐    │
-│  │  PAF sidebar │  │  tmux (sessions / windows / panes)          │    │
-│  │  ~38 cols    │  │                                             │    │
-│  │  paf-daemon  │  │   pi coding agent instances run here        │    │
+│  │  PAF sidebar │  │  tmux (sessions / windows / panes)         │    │
+│  │  ~38 cols    │  │                                            │    │
+│  │  paf-daemon  │  │   pi coding agent instances run here       │    │
 │  └──────────────┘  └────────────────────────────────────────────┘    │
 └──────────────────────────────────────────────────────────────────────┘
 ```
