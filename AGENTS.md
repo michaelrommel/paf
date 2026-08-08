@@ -79,6 +79,18 @@ Two WSL specific wrinkles, both handled in `paf-daemon/src/wezterm.rs`:
 The discovered id is cached and invalidated whenever activation fails, so layout changes
 heal on the next click.
 
+Driving wezterm **never runs on the UI thread**. `wezterm cli` blocks indefinitely when it
+cannot reach the GUI, and a synchronous call from the click handler froze the whole
+sidebar: no redraw, no keys, no mouse, while gRPC kept answering from other threads. Every
+invocation now runs on its own thread and is killed after 3 seconds.
+
+The GUI socket is discovered rather than inherited. wezterm names it `gui-sock-<pid>` and
+leaves dead ones behind, and the `WEZTERM_UNIX_SOCKET` that WSL passes through is captured
+once per distro session, so restarting wezterm without restarting WSL leaves every WSL
+process pointing at a socket whose GUI is gone. The daemon picks the newest `gui-sock-*`
+under `/mnt/c/Users/*/.local/share/wezterm` and passes it to the child, adding the name to
+`WSLENV` so it crosses the boundary. `PAF_WEZTERM_SOCKET` overrides the search.
+
 ## Sound
 
 The daemon plays `sounds/done.wav` on a real transition into `DONE`. Repeated `DONE`
@@ -306,6 +318,7 @@ paf-daemon
 | `PAF_CLIENT`        | autodetected       | path to the `paf-client` binary            |
 | `PAF_WEZTERM_BIN`   | `wezterm.exe`      | wezterm binary the daemon drives           |
 | `PAF_WEZTERM_PANE`  | discovered         | explicit wezterm pane id of the tmux side  |
+| `PAF_WEZTERM_SOCKET`| newest gui-sock-*  | explicit wezterm GUI socket path            |
 | `PAF_SOUND`         | on                 | `off` or `0` disables the chime            |
 | `PAF_SOUND_DONE`    | `sounds/done.wav`  | explicit path to the completion sound      |
 | `PAF_SOUNDS_DIR`    | autodetected       | directory holding `done.wav`               |
