@@ -15,6 +15,8 @@ const DEFAULT_ADDR = "127.0.0.1:7878";
 const WATCH_TIMEOUT_MS = 30_000;
 /** Backstop re-announce interval, in case a state change is ever missed. */
 const HEARTBEAT_MS = 60_000;
+/** Give up on a report rather than holding up pi's shutdown. */
+const CALL_DEADLINE_MS = 2_000;
 /** Branches move under us, so the lookup is cached only briefly. */
 const GIT_CACHE_MS = 5_000;
 /** tmux sessions and windows get renamed, so the pane lookup expires too. */
@@ -206,22 +208,30 @@ class PafReporter {
 		if (!paneRef) return;
 		if (!resync) this.lastState = state;
 		const git = await this.gitInfo();
-		this.client.reportAgentState(
-			{
-				paneRef,
-				state,
-				label: this.label,
-				agentKind: "pi",
-				timestampMs: Date.now().toString(),
-				detail: this.detail,
-				resync,
-				branch: git.branch,
-				worktree: git.worktree,
-			},
-			(_error: grpc.ServiceError | null) => {
-				// Daemon absent or restarting. The connectivity watch re-announces.
-			},
-		);
+		// Awaited rather than fired and forgotten. The GONE report races the process
+		// exit, and closing the channel underneath an in-flight call cancels it, which
+		// used to leave dead agents in the sidebar forever.
+		await new Promise<void>((resolve) => {
+			this.client.reportAgentState(
+				{
+					paneRef,
+					state,
+					label: this.label,
+					agentKind: "pi",
+					timestampMs: Date.now().toString(),
+					detail: this.detail,
+					resync,
+					branch: git.branch,
+					worktree: git.worktree,
+				},
+				new grpc.Metadata(),
+				{ deadline: Date.now() + CALL_DEADLINE_MS },
+				() => {
+					// Daemon absent or restarting. The connectivity watch re-announces.
+					resolve();
+				},
+			);
+		});
 	}
 
 	close(): void {

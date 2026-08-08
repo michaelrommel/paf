@@ -32,6 +32,15 @@ enum Cmd {
 		#[arg(long)]
 		pane: Option<String>,
 	},
+	/// Remove an agent whose pane has gone away.
+	///
+	/// The pane no longer exists, so unlike the other commands this one cannot ask
+	/// tmux for its coordinates and sends the pane id alone. That is the primary
+	/// key, which is all the daemon needs to drop the entry.
+	Gone {
+		#[arg(long)]
+		pane: String,
+	},
 	/// Report an agent state transition.
 	State {
 		#[arg(long, value_enum)]
@@ -154,6 +163,19 @@ async fn main() -> Result<()> {
 					switch_to(&pane_ref);
 				}
 			}
+		}
+		Cmd::Gone { pane } => {
+			client
+				.report_agent_state(AgentStateUpdate {
+					pane_ref: Some(PaneRef {
+						pane,
+						..Default::default()
+					}),
+					state: AgentState::Gone as i32,
+					timestamp_ms: now_ms(),
+					..Default::default()
+				})
+				.await?;
 		}
 		Cmd::Snapshot => {
 			let snapshot = client.get_snapshot(SnapshotRequest {}).await?.into_inner();

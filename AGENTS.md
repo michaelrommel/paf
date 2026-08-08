@@ -173,11 +173,12 @@ The daemon tracks at most one focused pane, fed entirely by the tmux plugin.
 
 | tmux hook              | reports                        |
 |------------------------|--------------------------------|
-| `pane-focus-in`        | `focus --pane #{pane_id}`      |
+| `pane-focus-in`        | `focus --pane #{hook_pane}`    |
 | `after-select-pane`    | `focus` (active pane)          |
 | `after-select-window`  | `focus` (active pane)          |
 | `client-session-changed` | `focus` (active pane)        |
-| `pane-focus-out`       | `blur --pane #{pane_id}`       |
+| `pane-focus-out`       | `blur --pane #{hook_pane}`     |
+| `pane-exited`          | `gone --pane #{hook_pane}`     |
 
 `pane-focus-out` is the important one. tmux fires it not only when another pane takes
 over but also when the **terminal window itself** loses focus, which is the only way the
@@ -190,8 +191,16 @@ tmux gives no ordering guarantee between the focus-out of the old pane and the f
 of the new one, so a blur only clears the focus when it names the pane the daemon still
 believes is focused. A late blur for a pane that has already been superseded is ignored.
 
-Hooks pass `#{pane_id}` explicitly where the pane matters, because by the time the
-backgrounded script runs the active pane may already be a different one.
+Pane hooks pass `#{hook_pane}`, not `#{pane_id}`. `#{pane_id}` resolves to whatever pane
+is *active* when the backgrounded script runs, which for `pane-exited` is a completely
+different pane: closing any pane would have evicted the focused agent instead of the one
+that died. `#{hook_pane}` is the pane the hook actually fired for.
+
+An agent normally reports `GONE` itself from pi's `session_shutdown`. That report is now
+awaited rather than fired and forgotten, because closing the gRPC channel underneath an
+in-flight call cancels it, which used to leave dead agents in the sidebar forever. The
+`pane-exited` hook is the backstop for panes that are killed outright and never get to
+report anything.
 
 Focus reports also **heal stale locations**. An agent reports where it lives, but a
 tmux session or window can be renamed at any time, and the agent only re-reads its
