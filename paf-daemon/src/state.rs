@@ -43,6 +43,7 @@ impl AppState {
 			return;
 		}
 
+		let mut chime = false;
 		{
 			let mut inner = self.inner.lock().unwrap();
 			if update.state == AgentState::Gone as i32 {
@@ -62,6 +63,7 @@ impl AppState {
 					last_update_ms: 0,
 				});
 				entry.pane_ref = Some(pane_ref.clone());
+				let previous = entry.state;
 				entry.state = update.state;
 				if !update.label.is_empty() {
 					entry.label = update.label;
@@ -74,7 +76,14 @@ impl AppState {
 				if focused_here && entry.state == AgentState::Done as i32 {
 					entry.state = AgentState::Idle as i32;
 				}
+
+				// Chime only on a real transition into Done that the user has not
+				// already been looking at.
+				chime = entry.state == AgentState::Done as i32 && previous != AgentState::Done as i32;
 			}
+		}
+		if chime {
+			crate::sound::play_done();
 		}
 		self.touch();
 	}

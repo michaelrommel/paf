@@ -50,8 +50,23 @@ The daemon raises the tmux pane with `wezterm cli activate-pane --pane-id <id>`.
 Two WSL specific wrinkles, both handled in `paf-daemon/src/wezterm.rs`:
 
 - The Linux `wezterm` on PATH talks to a local mux server, not to the Windows GUI. The
-  daemon therefore prefers `wezterm.exe` when it is on PATH. Override with
-  `PAF_WEZTERM_BIN`.
+  daemon therefore prefers `wezterm.exe` when it is on PATH. `PAF_WEZTERM_BIN` overrides
+  this and is set from `~/.config/wezterm/wezterm.lua`, which already branches on
+  `wezterm.target_triple`:
+
+  ```lua
+  local paf_env = {}
+  -- windows branch
+  paf_env.PAF_WEZTERM_BIN = "wezterm.exe"
+  paf_env.WSLENV = "PAF_WEZTERM_BIN"   -- carries the var across into WSL
+  -- linux branch
+  paf_env.PAF_WEZTERM_BIN = "wezterm"
+
+  config.set_environment_variables = paf_env
+  ```
+
+  `WSLENV` is required on Windows: `set_environment_variables` sets the environment of the
+  Windows side of the WSL domain, and only names listed in `WSLENV` cross the boundary.
 - WezTerm does not export `WEZTERM_PANE` into WSL, and `wezterm cli list` exposes neither
   user vars nor a tty name, so the sidebar cannot identify its own pane. Discovery instead
   picks the tab containing the narrowest pane (that is the sidebar) and activates the other
@@ -60,6 +75,19 @@ Two WSL specific wrinkles, both handled in `paf-daemon/src/wezterm.rs`:
 
 The discovered id is cached and invalidated whenever activation fails, so layout changes
 heal on the next click.
+
+## Sound
+
+The daemon plays `sounds/done.wav` on a real transition into `DONE`. Repeated `DONE`
+reports for an already-done agent stay silent, and simultaneous completions collapse into
+a single chime via a 1.5 s debounce. An agent that settles while its own pane is focused
+goes straight to `IDLE` and does not chime.
+
+The player is autodetected in order: `paplay`, `pw-play`, `aplay`, `play`, `ffplay`. Under
+WSL, `paplay` reaches the Windows audio device through WSLg's PulseAudio server. The sound
+file is looked up next to the binary, then in the source checkout.
+
+`sounds/request.wav` is reserved for `NEEDS_ATTENTION` and is not wired up yet.
 
 ## Identity model
 
@@ -184,6 +212,10 @@ paf-daemon
 | `PAF_CLIENT`        | autodetected       | path to the `paf-client` binary            |
 | `PAF_WEZTERM_BIN`   | `wezterm.exe`      | wezterm binary the daemon drives           |
 | `PAF_WEZTERM_PANE`  | discovered         | explicit wezterm pane id of the tmux side  |
+| `PAF_SOUND`         | on                 | `off` or `0` disables the chime            |
+| `PAF_SOUND_DONE`    | `sounds/done.wav`  | explicit path to the completion sound      |
+| `PAF_SOUNDS_DIR`    | autodetected       | directory holding `done.wav`               |
+| `PAF_SOUND_CMD`     | autodetected       | player command, file appended as last arg  |
 
 ## Keys
 

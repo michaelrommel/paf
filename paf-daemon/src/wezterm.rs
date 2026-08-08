@@ -15,20 +15,12 @@ fn binary() -> String {
 	{
 		return bin;
 	}
-	if which("wezterm.exe") {
+	if crate::util::command_exists("wezterm.exe") {
 		return "wezterm.exe".to_string();
 	}
 	"wezterm".to_string()
 }
 
-fn which(name: &str) -> bool {
-	Command::new("sh")
-		.arg("-c")
-		.arg(format!("command -v {name}"))
-		.output()
-		.map(|o| o.status.success())
-		.unwrap_or(false)
-}
 
 /// Raise the WezTerm pane that hosts tmux.
 pub fn focus_terminal() {

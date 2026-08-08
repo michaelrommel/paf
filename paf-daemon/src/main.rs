@@ -1,7 +1,9 @@
 mod server;
+mod sound;
 mod state;
 mod theme;
 mod ui;
+mod util;
 mod wezterm;
 
 use std::net::SocketAddr;
