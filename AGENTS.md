@@ -131,6 +131,27 @@ replay every agent's `DONE` as a fresh transition and chime once per agent.
 The channel state is polled with `getConnectivityState(true)` so that it keeps trying to
 reconnect instead of parking in `IDLE` while no RPCs are in flight.
 
+The pane coordinates and the git branch are both re-read on a short TTL rather than
+cached for the life of the session, so renames and branch switches show up without
+restarting the agent.
+
+## Sidebar window management
+
+The split itself lives in `~/.config/wezterm/wezterm.lua`, outside this repo, hooked
+into the existing `window-config-reloaded` handler:
+
+- a new window gets a 35 column pane split off the left running `paf-daemon`, with the
+  shell on the right left focused
+- the daemon runs under a login shell that stays behind when it exits, so quitting the
+  sidebar with `q` does not collapse the layout
+- `wezterm.GLOBAL` remembers the sidebar pane so a second window does not try to start a
+  second daemon, re-checked against the mux because `mux.get_pane` raises on a dead id
+- `window-resized` pins the sidebar back to 35 columns, because wezterm otherwise
+  rescales panes proportionally and the sidebar grows with the window
+
+`pane:split` takes a plain number for `size`: values `>= 1` are a cell count. The
+`{ Cells = n }` table form belongs to the `SplitPane` key assignment, not to this API.
+
 `DONE -> IDLE` is a **daemon-side** transition driven by `ReportFocus`: when the focused
 pane matches an agent that is `DONE`, the daemon marks it seen. The pi extension never
 needs to know about focus.
@@ -160,6 +181,13 @@ believes is focused. A late blur for a pane that has already been superseded is 
 
 Hooks pass `#{pane_id}` explicitly where the pane matters, because by the time the
 backgrounded script runs the active pane may already be a different one.
+
+Focus reports also **heal stale locations**. An agent reports where it lives, but a
+tmux session or window can be renamed at any time, and the agent only re-reads its
+coordinates every few seconds. tmux is authoritative, so any focus or blur event
+overwrites the stored `PaneRef` for that pane. Without this, renaming a session
+leaves the agent stranded in a group under its old name, and the block highlight
+never matches because the focused session no longer equals the agent's session.
 
 ## Architecture decision: daemon == sidebar process
 

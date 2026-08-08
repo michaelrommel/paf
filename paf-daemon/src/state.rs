@@ -100,16 +100,27 @@ impl AppState {
 	/// This is where `DONE -> IDLE` happens: bringing a pane to the front means the
 	/// user has seen whatever the agent produced.
 	///
-	/// A blur clears the focus instead, but only when it refers to the pane we still
-	/// believe is focused. tmux emits focus-out for the old pane and focus-in for the
-	/// new one without ordering guarantees, so an out-of-order blur must not wipe a
-	/// focus that has already moved on.
+	/// It is also where stale locations heal. tmux is authoritative for where a pane
+	/// lives, while an agent only re-reports its own coordinates every so often, so a
+	/// focus event is the freshest information available after a session or window
+	/// rename.
+	///
+	/// A blur clears the focus, but only when it refers to the pane we still believe
+	/// is focused. tmux emits focus-out for the old pane and focus-in for the new one
+	/// without ordering guarantees, so an out-of-order blur must not wipe a focus that
+	/// has already moved on.
 	pub fn apply_focus(&self, event: FocusEvent) {
 		let Some(pane_ref) = event.pane_ref else {
 			return;
 		};
 		{
 			let mut inner = self.inner.lock().unwrap();
+			if let Some(agent) = inner.agents.get_mut(&pane_ref.pane) {
+				agent.pane_ref = Some(pane_ref.clone());
+				if !event.blurred && agent.state == AgentState::Done as i32 {
+					agent.state = AgentState::Idle as i32;
+				}
+			}
 			if event.blurred {
 				if inner
 					.focused
@@ -119,11 +130,6 @@ impl AppState {
 					inner.focused = None;
 				}
 			} else {
-				if let Some(agent) = inner.agents.get_mut(&pane_ref.pane)
-					&& agent.state == AgentState::Done as i32
-				{
-					agent.state = AgentState::Idle as i32;
-				}
 				inner.focused = Some(pane_ref);
 			}
 		}

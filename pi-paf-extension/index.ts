@@ -17,6 +17,8 @@ const WATCH_TIMEOUT_MS = 30_000;
 const HEARTBEAT_MS = 60_000;
 /** Branches move under us, so the lookup is cached only briefly. */
 const GIT_CACHE_MS = 5_000;
+/** tmux sessions and windows get renamed, so the pane lookup expires too. */
+const PANE_CACHE_MS = 5_000;
 
 /** Mirrors paf.v1.AgentState. */
 const AgentState = {
@@ -89,6 +91,7 @@ class PafReporter {
 	private cwd = "";
 	private git: GitInfo = { branch: "", worktree: false };
 	private gitCheckedAt = 0;
+	private paneCheckedAt = 0;
 
 	constructor(address: string) {
 		const definition = protoLoader.loadSync(PROTO_PATH, {
@@ -169,27 +172,33 @@ class PafReporter {
 
 	/**
 	 * Ask tmux for the full coordinates of the pane pi runs in.
-	 * Resolved once per session and cached; returns null outside tmux.
+	 *
+	 * The pane id is stable for the life of the pane, but the session name, window
+	 * index and window name all change when the user renames or moves things, so
+	 * this is re-read periodically rather than cached once. Returns null outside tmux.
 	 */
 	async resolvePane(): Promise<PaneRef | null> {
-		if (this.paneRef) return this.paneRef;
 		const pane = process.env.TMUX_PANE;
 		if (!process.env.TMUX || !pane) return null;
+		const now = Date.now();
+		if (this.paneRef && now - this.paneCheckedAt < PANE_CACHE_MS) return this.paneRef;
+		this.paneCheckedAt = now;
 		try {
 			const format = "#{session_name}\t#{window_index}\t#{window_name}\t#{pane_id}";
 			const { stdout } = await execFileAsync("tmux", ["display-message", "-p", "-t", pane, format]);
 			const parts = stdout.replace(/\n$/, "").split("\t");
-			if (parts.length !== 4) return null;
-			this.paneRef = {
-				session: parts[0],
-				window: Number.parseInt(parts[1], 10) || 0,
-				windowName: parts[2],
-				pane: parts[3],
-			};
-			return this.paneRef;
+			if (parts.length === 4) {
+				this.paneRef = {
+					session: parts[0],
+					window: Number.parseInt(parts[1], 10) || 0,
+					windowName: parts[2],
+					pane: parts[3],
+				};
+			}
 		} catch {
-			return null;
+			// tmux gone or busy. Keep whatever we resolved last.
 		}
+		return this.paneRef;
 	}
 
 	async report(state: AgentStateName, resync = false): Promise<void> {
