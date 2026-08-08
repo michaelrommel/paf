@@ -73,29 +73,35 @@ focused goes straight to idle without a chime, because you were already watching
 
 ## Requirements
 
-- tmux with `focus-events on` (the plugin sets this)
-- WezTerm, for the sidebar split and for raising the window
-- Rust toolchain and `protoc` to build
-- Node, for the pi extension
-- A Nerd Font, for the branch glyphs
-- Optionally `paplay`, `pw-play`, `aplay`, `play` or `ffplay` for the chime
+- **tmux** 3.2+, for the agent panes. The plugin sets `focus-events on` itself
+- **Rust** 1.88+ and `protoc`, to build
+- **Node** 18+, for the pi extension
+- **WezTerm**, for raising the terminal when you click an agent. Everything except
+  that one action works in any terminal
+- A **Nerd Font**, for the branch glyphs
+- Optionally one of `paplay`, `pw-play`, `aplay`, `play`, `ffplay` for the chimes
 
 ## Build
 
 ```bash
+git clone https://github.com/michaelrommel/paf
+cd paf
 cargo build --workspace --release      # needs protoc on PATH
-cd pi-paf-extension && npm install
+cd pi-paf-extension && npm install && cd ..
 ```
 
 ## Install
 
-**pi extension**, symlinked so `/reload` picks up edits:
+**1. pi extension.** Symlink it so `/reload` picks up edits:
 
 ```bash
-ln -s "$PWD/pi-paf-extension" ~/.config/pi/agent/extensions/paf
+ln -s "$PWD/pi-paf-extension" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions/paf"
 ```
 
-**tmux plugin**. It is a plain directory plugin and needs no plugin manager:
+`PI_CODING_AGENT_DIR` is set by pi; check `echo $PI_CODING_AGENT_DIR` if unsure, as
+some installs use `~/.config/pi/agent` rather than `~/.pi/agent`.
+
+**2. tmux plugin.** A plain directory plugin, no plugin manager needed:
 
 ```bash
 ln -s "$PWD/tmux-plugin" ~/.local/share/tmux/plugins/paf
@@ -105,14 +111,26 @@ ln -s "$PWD/tmux-plugin" ~/.local/share/tmux/plugins/paf
 run-shell "${HOME}/.local/share/tmux/plugins/paf/paf.tmux"
 ```
 
-**Sidebar**, in a narrow pane to the left of tmux:
+The scripts resolve their own directory, so the symlink still finds `paf-client` in
+`target/release`. Put the binaries on your `PATH` or set `PAF_CLIENT` if you move them.
+
+**3. The sidebar.** Run it in a narrow pane beside tmux:
 
 ```bash
-paf-daemon
+./target/release/paf-daemon
 ```
 
-To have WezTerm create that pane for you on every new window, see
-[AGENTS.md](AGENTS.md#sidebar-window-management) for the `wezterm.lua` snippet.
+How that pane gets created is up to you and your terminal. Any of these work:
+
+- split it by hand once, and leave it running
+- `wezterm cli split-pane --left --cells 38 -- paf-daemon`
+- have your terminal create it on every new window
+
+paf deliberately ships **no** terminal configuration. For WezTerm, a worked
+`wezterm.lua` that splits a fixed 38 column sidebar, keeps it pinned across window
+resizes, and binds a key to focus it is written up in
+[AGENTS.md](AGENTS.md#sidebar-window-management) — copy what you need into your own
+config rather than expecting paf to install it.
 
 ## Keys
 
@@ -160,9 +178,13 @@ The full list, including the WSL specific knobs, is in [AGENTS.md](AGENTS.md#env
 
 ## Status
 
-Early but in daily use. `NEEDS_ATTENTION` is defined in the schema and reserved for an
-ask-user-question integration, but nothing emits it yet, and `assets/request.wav` is
-waiting for it. There are no automated tests.
+v0.1.0, early but in daily use.
+
+Developed on WSL2 with the WezTerm GUI on the Windows side, so the WSL specific paths
+are the best tested ones. Plain Linux should work and is less exercised; macOS is
+untested. `NEEDS_ATTENTION` needs
+[@juicesharp/rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question)
+installed, and is inert without it. There are no automated tests yet.
 
 ## Design notes
 

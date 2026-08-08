@@ -6,6 +6,13 @@ members = ["paf-proto", "paf-daemon", "paf-client"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+authors = ["Michael Rommel"]
+repository = "https://github.com/michaelrommel/paf"
+homepage = "https://github.com/michaelrommel/paf"
+readme = "README.md"
+keywords = ["tmux", "wezterm", "sidebar", "agents", "tui"]
+categories = ["command-line-utilities", "development-tools"]
+rust-version = "1.88"
 
 [workspace.dependencies]
 paf-proto = { path = "paf-proto" }
