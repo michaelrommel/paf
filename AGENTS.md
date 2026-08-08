@@ -230,11 +230,21 @@ pi extension, symlinked so `/reload` picks up edits:
 ln -s /home/rommel/software/paf/pi-paf-extension ~/.pi/agent/extensions/paf
 ```
 
-tmux plugin, in `~/.tmux.conf`:
+tmux plugin. It is a plain directory plugin and needs no plugin manager: symlink it
+next to your other plugins and run its entry script from `tmux.conf`.
+
+```bash
+ln -s /home/rommel/software/paf/tmux-plugin ~/.local/share/tmux/plugins/paf
+```
 
 ```tmux
-run-shell /home/rommel/software/paf/tmux-plugin/paf.tmux
+run-shell "${HOME}/.local/share/tmux/plugins/paf/paf.tmux"
 ```
+
+The scripts resolve their own directory with `cd -P`, so the symlink still leads back to
+the checkout that holds `target/`, which is how `paf-client` is found. Sourcing the config
+repeatedly is safe: the hooks are simply overwritten and a `flock` guard keeps a single
+listener per tmux server.
 
 Sidebar, in the left WezTerm pane:
 

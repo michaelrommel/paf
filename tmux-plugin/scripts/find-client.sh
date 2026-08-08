@@ -12,7 +12,9 @@ if command -v paf-client >/dev/null 2>&1; then
 	exit 0
 fi
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Resolve the physical path so that a symlinked plugin directory still leads back to
+# the checkout that holds target/.
+ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && cd .. && pwd)"
 for candidate in "$ROOT/target/release/paf-client" "$ROOT/target/debug/paf-client"; do
 	if [ -x "$candidate" ]; then
 		echo "$candidate"

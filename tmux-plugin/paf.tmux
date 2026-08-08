@@ -12,7 +12,10 @@
 
 set -euo pipefail
 
-CURRENT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Resolve the physical directory, so that the plugin still finds its scripts and the
+# paf-client binary when this file is reached through a symlink, which is the normal
+# case when the checkout is linked into a tmux plugins directory.
+CURRENT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS="$CURRENT_DIR/scripts"
 
 export PAF_CLIENT="${PAF_CLIENT:-$(
