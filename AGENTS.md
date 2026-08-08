@@ -66,11 +66,10 @@ Two WSL specific wrinkles, both handled in `paf-daemon/src/wezterm.rs`:
   config.set_environment_variables = paf_env
   ```
 
-  `WSLENV` is required on Windows: `set_environment_variables` sets the environment of the
-  Windows side of the WSL domain, and only names listed in `WSLENV` cross the boundary.
-  WezTerm populates `WSLENV` itself with `TERM:COLORTERM:TERM_PROGRAM:TERM_PROGRAM_VERSION`,
-  and assigning `set_environment_variables` replaces that, so those names have to be
-  repeated or terminal capability detection inside WSL breaks.
+  `WSLENV` is required on Windows: only names listed in it cross the WSL boundary.
+  WezTerm contributes `TERM:COLORTERM:TERM_PROGRAM:TERM_PROGRAM_VERSION` of its own and
+  merges rather than replaces, so listing them again is harmless but redundant; the
+  observed value ends up containing both sets.
 - WezTerm does not export `WEZTERM_PANE` into WSL, and `wezterm cli list` exposes neither
   user vars nor a tty name, so the sidebar cannot identify its own pane. Discovery instead
   picks the tab containing the narrowest pane (that is the sidebar) and activates the other
@@ -237,9 +236,11 @@ Gruvbox dark, hard contrast.
   pane gets `bg2` on top of that.
 - `=>` marks the keyboard cursor when the sidebar has focus. The cursor has no
   background of its own, so it stays readable inside a highlighted block.
-- Each agent gets a second dimmed line with its git branch, using a plain branch
-  glyph or a distinct one for a linked worktree. Agents outside a repo, or on a
-  detached HEAD, get no second line.
+- Each agent gets a second dimmed line with its git branch: Nerd Font `f418`
+  git-branch, or `ea63` repo-forked for a linked worktree. Agents outside a repo,
+  or on a detached HEAD, get no second line. Check a codepoint really exists with
+  `wezterm ls-fonts --text` before using it; the codicon range above `ec1e` is not
+  covered by VictorMono NF and renders as tofu.
 - Mouse click on an agent or its branch line -> `SwitchTo` pushed to the tmux plugin.
 - Width adapts; labels and branches are truncated with an ellipsis.
 

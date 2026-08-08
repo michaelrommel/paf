@@ -294,9 +294,11 @@ impl Ui {
 				]
 			}
 			Row::Branch(agent) => {
-				// Nerd Font glyphs: a plain branch, or a distinct one for a linked
-				// worktree so it is obvious which checkout the agent works in.
-				let glyph = if agent.worktree { "\u{ec7e}" } else { "\u{ec6f}" };
+				// Nerd Font glyphs, both present in VictorMono NF at one cell wide:
+				// f418 git-branch, ea63 repo-forked for a linked worktree. Verified
+				// with `wezterm ls-fonts --text`; the codicon range above ec1e is not
+				// covered by the font and renders as tofu.
+				let glyph = if agent.worktree { "\u{ea63}" } else { "\u{f418}" };
 				// Aligns the glyph under the start of the label above.
 				let indent = 7;
 				let text = truncate(&agent.branch, width.saturating_sub(indent + 2));
