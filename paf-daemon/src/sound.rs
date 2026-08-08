@@ -3,18 +3,50 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+/// Which notification to play.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Chime {
+	Done,
+	Attention,
+}
+
+impl Chime {
+	fn file(self) -> &'static str {
+		match self {
+			Chime::Done => "done.wav",
+			Chime::Attention => "request.wav",
+		}
+	}
+
+	fn env(self) -> &'static str {
+		match self {
+			Chime::Done => "PAF_SOUND_DONE",
+			Chime::Attention => "PAF_SOUND_ATTENTION",
+		}
+	}
+}
+
 /// Several agents can settle at once. Collapse those into a single chime.
-static LAST_PLAYED: Mutex<Option<Instant>> = Mutex::new(None);
+/// Tracked per sound, so a question right after a completion is still audible.
+static LAST_DONE: Mutex<Option<Instant>> = Mutex::new(None);
+static LAST_ATTENTION: Mutex<Option<Instant>> = Mutex::new(None);
 const DEBOUNCE: Duration = Duration::from_millis(1500);
 
-/// Play the completion chime. Cheap no-op when sound is off or nothing can play it.
-pub fn play_done() {
+fn last_played(chime: Chime) -> &'static Mutex<Option<Instant>> {
+	match chime {
+		Chime::Done => &LAST_DONE,
+		Chime::Attention => &LAST_ATTENTION,
+	}
+}
+
+/// Play a notification. Cheap no-op when sound is off or nothing can play it.
+pub fn play(chime: Chime) {
 	if std::env::var("PAF_SOUND").is_ok_and(|v| v == "off" || v == "0") {
 		return;
 	}
 
 	{
-		let mut last = LAST_PLAYED.lock().unwrap();
+		let mut last = last_played(chime).lock().unwrap();
 		let now = Instant::now();
 		if last.is_some_and(|t| now.duration_since(t) < DEBOUNCE) {
 			return;
@@ -22,8 +54,8 @@ pub fn play_done() {
 		*last = Some(now);
 	}
 
-	let Some(path) = sound_path() else {
-		tracing::warn!("done sound not found");
+	let Some(path) = sound_path(chime) else {
+		tracing::warn!(file = chime.file(), "sound not found");
 		return;
 	};
 	let Some((program, mut args)) = player() else {
@@ -46,12 +78,12 @@ pub fn play_done() {
 				let _ = child.wait();
 			});
 		}
-		Err(err) => tracing::warn!(%err, %program, "playing done sound failed"),
+		Err(err) => tracing::warn!(%err, %program, "playing sound failed"),
 	}
 }
 
-fn sound_path() -> Option<PathBuf> {
-	if let Ok(path) = std::env::var("PAF_SOUND_DONE")
+fn sound_path(chime: Chime) -> Option<PathBuf> {
+	if let Ok(path) = std::env::var(chime.env())
 		&& !path.is_empty()
 	{
 		return Some(PathBuf::from(path));
@@ -77,7 +109,7 @@ fn sound_path() -> Option<PathBuf> {
 
 	candidates
 		.into_iter()
-		.map(|dir| dir.join("done.wav"))
+		.map(|dir| dir.join(chime.file()))
 		.find(|path| path.is_file())
 }
 

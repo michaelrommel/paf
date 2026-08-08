@@ -103,7 +103,30 @@ The player is autodetected in order: `paplay`, `pw-play`, `aplay`, `play`, `ffpl
 WSL, `paplay` reaches the Windows audio device through WSLg's PulseAudio server. The sound
 file is looked up next to the binary, then in the source checkout.
 
-`assets/request.wav` is reserved for `NEEDS_ATTENTION` and is not wired up yet.
+`assets/request.wav` plays on a transition into `NEEDS_ATTENTION`, under the same rules.
+The debounce is tracked per sound, so a question arriving just after a completion is still
+audible.
+
+## Blocked on a human
+
+`NEEDS_ATTENTION` is driven by the public event contract of
+`@juicesharp/rpiv-ask-user-question` rather than by sniffing tool names:
+
+| Channel | Payload | Use |
+|---------|---------|-----|
+| `rpiv:ask-user:prompt`  | `{ questions: [{ header, ... }] }` | `header` becomes the detail line |
+| `rpiv:ask-user:blocked` | `{ active: bool }`                 | drives the state |
+
+That package documents the channels as immutable and append-only, and emits
+`{ active: false }` from a `finally`, so answering, cancelling with Esc and an outright
+error all release the state. If the package is not installed nothing emits these channels
+and the subscription is inert, so an agent simply never reaches `NEEDS_ATTENTION`.
+
+Releasing the block returns the agent to `BUSY`, since the turn continues. If it was in
+fact the last thing the agent did, `agent_settled` follows immediately and wins.
+
+Unlike `DONE`, focusing the pane does **not** clear `NEEDS_ATTENTION`: the question stays
+pending until it is actually answered. Focus only suppresses the sound.
 
 ## Identity model
 
@@ -122,7 +145,7 @@ PaneRef { session, window, window_name, pane }
 | `BUSY`            | yellow braille spinner               | pi `agent_start`, `tool_execution_start` |
 | `DONE`            | green filled dot (unread)            | pi `agent_settled`                 |
 | `IDLE`            | hollow dot (seen)                    | pi `session_start`, daemon on focus |
-| `NEEDS_ATTENTION` | (deferred) magenta `?`               | rpiv-ask-user-question extension   |
+| `NEEDS_ATTENTION` | purple `?`                           | rpiv-ask-user-question extension   |
 | `GONE`            | entry removed                        | pi `session_shutdown`              |
 
 `agent_end` is deliberately not used: pi may still auto retry, auto compact or process
@@ -336,6 +359,7 @@ paf-daemon
 | `PAF_WEZTERM_SOCKET`| newest gui-sock-*  | explicit wezterm GUI socket path            |
 | `PAF_SOUND`         | on                 | `off` or `0` disables the chime            |
 | `PAF_SOUND_DONE`    | `assets/done.wav`  | explicit path to the completion sound      |
+| `PAF_SOUND_ATTENTION` | `assets/request.wav` | explicit path to the question sound    |
 | `PAF_SOUNDS_DIR`    | autodetected       | directory holding `done.wav`               |
 | `PAF_SOUND_CMD`     | autodetected       | player command, file appended as last arg  |
 

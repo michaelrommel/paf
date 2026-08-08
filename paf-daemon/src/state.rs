@@ -43,7 +43,7 @@ impl AppState {
 			return;
 		}
 
-		let mut chime = false;
+		let mut chime = None;
 		{
 			let mut inner = self.inner.lock().unwrap();
 			if update.state == AgentState::Gone as i32 {
@@ -77,20 +77,29 @@ impl AppState {
 				entry.branch = update.branch;
 				entry.worktree = update.worktree;
 				entry.last_update_ms = update.timestamp_ms;
+				// Focusing a pane means its result has been seen. A pending question
+				// is different: it stays pending until it is actually answered.
 				if focused_here && entry.state == AgentState::Done as i32 {
 					entry.state = AgentState::Idle as i32;
 				}
 
-				// Chime only on a real transition into Done that the user has not
-				// already been looking at. A resync is an agent re-announcing itself
-				// after the daemon restarted, so it must stay silent.
-				chime = !update.resync
-					&& entry.state == AgentState::Done as i32
-					&& previous != AgentState::Done as i32;
+				// Notify only on a real transition, and only when the user is not
+				// already looking at that pane. A resync is an agent re-announcing
+				// itself after the daemon restarted, so it must stay silent.
+				if !update.resync && !focused_here {
+					let state = entry.state;
+					let attention = AgentState::NeedsAttention as i32;
+					let done = AgentState::Done as i32;
+					if state == attention && previous != attention {
+						chime = Some(crate::sound::Chime::Attention);
+					} else if state == done && previous != done {
+						chime = Some(crate::sound::Chime::Done);
+					}
+				}
 			}
 		}
-		if chime {
-			crate::sound::play_done();
+		if let Some(chime) = chime {
+			crate::sound::play(chime);
 		}
 		self.touch();
 	}

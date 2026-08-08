@@ -22,6 +22,20 @@ const GIT_CACHE_MS = 5_000;
 /** tmux sessions and windows get renamed, so the pane lookup expires too. */
 const PANE_CACHE_MS = 5_000;
 
+/**
+ * Public event contract of @juicesharp/rpiv-ask-user-question.
+ *
+ * `blocked` is emitted with `{ active: true }` while the questionnaire waits for
+ * the user and cleared in a `finally`, so answer, cancel and error all release it.
+ * `prompt` carries the questions; the `header` field is the short chip the tool
+ * caps at 16 characters, which fits the sidebar detail line as is.
+ *
+ * The package documents these channels as immutable and append-only. If it is not
+ * installed nothing ever emits them and the subscription is simply inert.
+ */
+const ASK_USER_BLOCKED_EVENT = "rpiv:ask-user:blocked";
+const ASK_USER_PROMPT_EVENT = "rpiv:ask-user:prompt";
+
 /** Mirrors paf.v1.AgentState. */
 const AgentState = {
 	IDLE: "AGENT_STATE_IDLE",
@@ -297,5 +311,28 @@ export default function (pi: ExtensionAPI) {
 		await r.report(AgentState.GONE);
 		r.close();
 		reporter = null;
+	});
+
+	// Blocked on a human. The agent is not working and not finished, so neither
+	// BUSY nor DONE describes it.
+	let pendingHeader = "";
+
+	pi.events.on(ASK_USER_PROMPT_EVENT, (payload: any) => {
+		const first = payload?.questions?.[0];
+		pendingHeader = typeof first?.header === "string" ? first.header : "";
+	});
+
+	pi.events.on(ASK_USER_BLOCKED_EVENT, (payload: any) => {
+		const r = get();
+		if (payload?.active) {
+			r.setDetail(pendingHeader);
+			void r.report(AgentState.NEEDS_ATTENTION);
+		} else {
+			// Answered, cancelled or failed. The turn continues, so back to BUSY;
+			// if the agent is in fact done, agent_settled follows immediately.
+			pendingHeader = "";
+			r.setDetail("");
+			void r.report(AgentState.BUSY);
+		}
 	});
 }
