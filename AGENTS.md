@@ -58,7 +58,8 @@ Two WSL specific wrinkles, both handled in `paf-daemon/src/wezterm.rs`:
   local paf_env = {}
   -- windows branch
   paf_env.PAF_WEZTERM_BIN = "wezterm.exe"
-  paf_env.WSLENV = "PAF_WEZTERM_BIN"   -- carries the var across into WSL
+  -- WSLENV already carries TERM etc; assigning replaces it, so list them again
+  paf_env.WSLENV = "TERM:COLORTERM:TERM_PROGRAM:TERM_PROGRAM_VERSION:PAF_WEZTERM_BIN"
   -- linux branch
   paf_env.PAF_WEZTERM_BIN = "wezterm"
 
@@ -67,6 +68,9 @@ Two WSL specific wrinkles, both handled in `paf-daemon/src/wezterm.rs`:
 
   `WSLENV` is required on Windows: `set_environment_variables` sets the environment of the
   Windows side of the WSL domain, and only names listed in `WSLENV` cross the boundary.
+  WezTerm populates `WSLENV` itself with `TERM:COLORTERM:TERM_PROGRAM:TERM_PROGRAM_VERSION`,
+  and assigning `set_environment_variables` replaces that, so those names have to be
+  repeated or terminal capability detection inside WSL breaks.
 - WezTerm does not export `WEZTERM_PANE` into WSL, and `wezterm cli list` exposes neither
   user vars nor a tty name, so the sidebar cannot identify its own pane. Discovery instead
   picks the tab containing the narrowest pane (that is the sidebar) and activates the other
