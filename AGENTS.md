@@ -302,7 +302,7 @@ Gruvbox dark, hard contrast.
    ● 2 logsanitiz                 <- bg1
         feature/very-long-branch-…
 
- v0.1.0 · 752b8c4                 <- pinned to the last row
+ v0.2.0 · 8db63e1                 <- pinned to the last row
 ```
 
 - Bold section heading per tmux session.
