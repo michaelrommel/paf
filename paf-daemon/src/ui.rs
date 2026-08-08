@@ -23,6 +23,10 @@ const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "�
 const TICK: Duration = Duration::from_millis(100);
 /// Title plus horizontal rule.
 const HEADER_HEIGHT: u16 = 2;
+/// Version line pinned to the last row.
+const FOOTER_HEIGHT: u16 = 1;
+/// Separator between the parts of the title and the footer.
+const DOT: &str = " · ";
 
 /// A rendered line. Agents occupy two rows when they carry a branch, and sessions
 /// are separated by a blank row.
@@ -68,6 +72,8 @@ pub struct Ui {
 	has_focus: bool,
 	tick: usize,
 	scroll: usize,
+	/// Rows visible in the last render, so clicks below the list are ignored.
+	viewport: usize,
 }
 
 impl Ui {
@@ -80,6 +86,7 @@ impl Ui {
 			has_focus: false,
 			tick: 0,
 			scroll: 0,
+			viewport: 0,
 		}
 	}
 
@@ -163,6 +170,10 @@ impl Ui {
 			return;
 		}
 		let idx = (y - HEADER_HEIGHT) as usize + self.scroll;
+		// Clicks on the padding or the version footer are not clicks on a row.
+		if idx >= self.scroll + self.viewport {
+			return;
+		}
 		let Some(row) = self.rows.get(idx) else {
 			return;
 		};
@@ -194,16 +205,25 @@ impl Ui {
 
 	fn render(&mut self, frame: &mut ratatui::Frame) {
 		let area = frame.area();
-		let viewport = area.height.saturating_sub(HEADER_HEIGHT) as usize;
+		let viewport = area
+			.height
+			.saturating_sub(HEADER_HEIGHT + FOOTER_HEIGHT) as usize;
+		self.viewport = viewport;
 		self.clamp_scroll(viewport);
 
 		let width = area.width as usize;
 		let mut lines = Vec::with_capacity(area.height as usize);
 
+		let agents = self.rows.iter().filter(|r| r.pane_id().is_some()).count();
 		lines.push(Line::from(vec![
-			Span::styled(" PAF", Style::default().fg(theme::ORANGE).bold()),
+			Span::raw(" "),
 			Span::styled(
-				format!(" {}", self.rows.iter().filter(|r| r.pane_id().is_some()).count()),
+				"PAF (Puny Agent Fleet)",
+				Style::default().fg(theme::ORANGE).bold(),
+			),
+			Span::styled(DOT, Style::default().fg(theme::BG2)),
+			Span::styled(
+				format!("{agents} agent{}", if agents == 1 { "" } else { "s" }),
 				Style::default().fg(theme::GRAY),
 			),
 		]));
@@ -216,6 +236,20 @@ impl Ui {
 		for (idx, row) in self.rows.iter().enumerate().skip(self.scroll).take(viewport) {
 			lines.push(self.render_row(row, idx, selected, width));
 		}
+
+		// Push the version line onto the last row whatever the list height is.
+		while lines.len() + (FOOTER_HEIGHT as usize) < area.height as usize {
+			lines.push(Line::from(""));
+		}
+		lines.push(Line::from(vec![
+			Span::raw(" "),
+			Span::styled(
+				format!("v{}", env!("CARGO_PKG_VERSION")),
+				Style::default().fg(theme::GRAY),
+			),
+			Span::styled(DOT, Style::default().fg(theme::BG2)),
+			Span::styled(env!("PAF_GIT_HASH"), Style::default().fg(theme::BG2)),
+		]));
 
 		frame.render_widget(
 			Paragraph::new(lines).style(Style::default().bg(theme::BG).fg(theme::FG)),
@@ -298,15 +332,19 @@ impl Ui {
 				// f418 git-branch, ea63 repo-forked for a linked worktree. Verified
 				// with `wezterm ls-fonts --text`; the codicon range above ec1e is not
 				// covered by the font and renders as tofu.
-				let glyph = if agent.worktree { "\u{ea63}" } else { "\u{f418}" };
+				let (glyph, colour) = if agent.worktree {
+					("\u{ea63}", theme::PURPLE)
+				} else {
+					("\u{f418}", theme::BLUE)
+				};
 				// Aligns the glyph under the start of the label above.
 				let indent = 7;
 				let text = truncate(&agent.branch, width.saturating_sub(indent + 2));
 				vec![
 					Span::styled(" ".repeat(indent), base),
-					Span::styled(glyph, base.fg(theme::GRAY)),
+					Span::styled(glyph, base.fg(colour)),
 					Span::styled(" ", base),
-					Span::styled(text, base.fg(theme::GRAY)),
+					Span::styled(text, base.fg(colour)),
 				]
 			}
 		};

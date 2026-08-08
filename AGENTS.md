@@ -228,7 +228,7 @@ Gruvbox dark, hard contrast.
 ## Sidebar sketch
 
 ```
- PAF 3
+ PAF (Puny Agent Fleet) · 3 agents
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
  fleetsuite
    ○ 1 fleetsuite
@@ -239,6 +239,8 @@ Gruvbox dark, hard contrast.
         main
    ● 2 logsanitiz                 <- bg1
         feature/very-long-branch-…
+
+ v0.1.0 · 752b8c4                 <- pinned to the last row
 ```
 
 - Bold section heading per tmux session.
@@ -248,13 +250,15 @@ Gruvbox dark, hard contrast.
   pane gets `bg2` on top of that.
 - `=>` marks the keyboard cursor when the sidebar has focus. The cursor has no
   background of its own, so it stays readable inside a highlighted block.
-- Each agent gets a second dimmed line with its git branch: Nerd Font `f418`
-  git-branch, or `ea63` repo-forked for a linked worktree. Agents outside a repo,
+- Each agent gets a second line with its git branch: Nerd Font `f418` git-branch in
+  blue, or `ea63` repo-forked in purple for a linked worktree. Agents outside a repo,
   or on a detached HEAD, get no second line. Check a codepoint really exists with
   `wezterm ls-fonts --text` before using it; the codicon range above `ec1e` is not
   covered by VictorMono NF and renders as tofu.
 - Mouse click on an agent or its branch line -> `SwitchTo` pushed to the tmux plugin.
 - Width adapts; labels and branches are truncated with an ellipsis.
+- The last row is reserved for `v<version> · <git hash>`, the hash baked in by
+  `paf-daemon/build.rs`. Clicks on that row and on the padding above it are ignored.
 
 ## Repo layout
 
