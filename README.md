@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/paf.png" alt="PAF" width="260">
+  <img src="assets/paf.svg" alt="PAF" width="260">
 
   <h1>PAF — Puny Agent Fleet</h1>
 

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="PAF">
+  <title>PAF - Puny Agent Fleet</title>
+  <!-- Comic burst behind the wordmark. Colours follow the gruvbox dark palette the
+       sidebar uses: yellow #fabd2f, red #e63329, outline #1d2021. -->
+  <defs>
+    <path id="p" d="M 62 168 L 150 168 Q 205 168 205 220 Q 205 272 150 272 L 107 272 L 107 358 L 62 358 Z M 107 205 L 145 205 Q 162 205 162 220 Q 162 235 145 235 L 107 235 Z"/>
+    <path id="a" d="M 214 358 L 268 168 L 316 168 L 370 358 L 324 358 L 314 318 L 270 318 L 260 358 Z M 275 288 L 309 288 L 292 216 Z"/>
+    <path id="f" d="M 386 168 L 470 168 L 470 205 L 431 205 L 431 244 L 464 244 L 464 281 L 431 281 L 431 358 L 386 358 Z"/>
+    <g id="word">
+      <use href="#p"/><use href="#a"/><use href="#f"/>
+    </g>
+  </defs>
+
+  <path d="M 246.8 17.7 L 283.1 118.5 L 365.6 39.4 L 335.6 166.3 L 446.6 122.4 L 366.5 208.3 L 495.6 235.6 L 377.7 267.0 L 480.1 353.9 L 370.1 332.9 L 432.0 435.7 L 327.4 384.7 L 321.7 481.5 L 251.5 384.4 L 197.6 484.3 L 192.8 380.6 L 103.8 445.4 L 159.5 327.3 L 27.1 344.9 L 128.1 270.3 L 16.1 232.2 L 121.6 201.6 L 62.2 119.8 L 170.2 150.7 L 136.3 40.4 L 213.6 110.7 Z" fill="#fabd2f" stroke="#1d2021" stroke-width="7" stroke-linejoin="round"/>
+
+  <g transform="rotate(-4 256 263)">
+    <!-- drop shadow -->
+    <g transform="translate(9 10)" fill="#1d2021" fill-rule="evenodd">
+      <use href="#word"/>
+    </g>
+    <!-- letters with a heavy black frame -->
+    <g fill="#e63329" fill-rule="evenodd" stroke="#1d2021" stroke-width="13" stroke-linejoin="round" paint-order="stroke">
+      <use href="#word"/>
+    </g>
+  </g>
+</svg>
