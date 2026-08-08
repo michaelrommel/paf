@@ -1,0 +1,114 @@
+syntax = "proto3";
+
+package paf.v1;
+
+// Location of an agent inside the tmux server.
+// `pane` (a tmux pane id such as "%42") is the primary key; the other fields are
+// carried along for display and for the switch round trip.
+message PaneRef {
+	string session = 1;
+	uint32 window = 2;
+	string window_name = 3;
+	string pane = 4;
+}
+
+enum AgentState {
+	AGENT_STATE_UNSPECIFIED = 0;
+	// Registered, nothing pending, already seen by the user.
+	AGENT_STATE_IDLE = 1;
+	// Currently producing output / running tools.
+	AGENT_STATE_BUSY = 2;
+	// Finished a turn, result not yet seen by the user.
+	AGENT_STATE_DONE = 3;
+	// Blocked on a user question. Deferred to a later increment.
+	AGENT_STATE_NEEDS_ATTENTION = 4;
+	// Agent shut down, remove from the sidebar.
+	AGENT_STATE_GONE = 5;
+}
+
+message AgentStateUpdate {
+	PaneRef pane_ref = 1;
+	AgentState state = 2;
+	// Human readable name for the sidebar, e.g. the pi session name or cwd basename.
+	string label = 3;
+	// Agent implementation, e.g. "pi".
+	string agent_kind = 4;
+	int64 timestamp_ms = 5;
+	// Optional short detail line, e.g. the current tool name.
+	string detail = 6;
+}
+
+message FocusEvent {
+	PaneRef pane_ref = 1;
+	int64 timestamp_ms = 2;
+}
+
+message Ack {
+	bool ok = 1;
+	string message = 2;
+}
+
+enum ClientKind {
+	CLIENT_KIND_UNSPECIFIED = 0;
+	// The tmux plugin. Receives SwitchTo commands.
+	CLIENT_KIND_TMUX = 1;
+	// A detached sidebar UI. Reserved for a future headless daemon split.
+	CLIENT_KIND_UI = 2;
+}
+
+message SubscribeRequest {
+	string client_id = 1;
+	ClientKind kind = 2;
+}
+
+message SwitchTo {
+	PaneRef pane_ref = 1;
+	// Ask the tmux plugin to also raise the WezTerm pane hosting tmux.
+	bool focus_wezterm = 2;
+}
+
+message Ping {
+	int64 timestamp_ms = 1;
+}
+
+message Command {
+	oneof command {
+		SwitchTo switch_to = 1;
+		Ping ping = 2;
+	}
+}
+
+message SnapshotRequest {}
+
+message Agent {
+	PaneRef pane_ref = 1;
+	AgentState state = 2;
+	string label = 3;
+	string agent_kind = 4;
+	string detail = 5;
+	int64 last_update_ms = 6;
+}
+
+message SessionGroup {
+	string session = 1;
+	repeated Agent agents = 2;
+}
+
+message Snapshot {
+	repeated SessionGroup sessions = 1;
+	PaneRef focused = 2;
+}
+
+service Paf {
+	// Reported by the pi extension on every lifecycle transition.
+	rpc ReportAgentState(AgentStateUpdate) returns (Ack);
+
+	// Reported by the tmux plugin on every focus change.
+	rpc ReportFocus(FocusEvent) returns (Ack);
+
+	// Long lived stream, daemon pushes commands to the tmux plugin.
+	rpc Subscribe(SubscribeRequest) returns (stream Command);
+
+	// Debugging and future headless split.
+	rpc GetSnapshot(SnapshotRequest) returns (Snapshot);
+}

@@ -1,0 +1,162 @@
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+
+use paf_proto::v1::{
+	Agent, AgentState, AgentStateUpdate, Command, FocusEvent, PaneRef, SessionGroup, Snapshot,
+};
+use tokio::sync::{Notify, mpsc};
+
+/// Everything the daemon knows, guarded by a single mutex.
+///
+/// The map is keyed by tmux pane id, which is unique per tmux server and therefore
+/// the natural primary key for an agent.
+#[derive(Default)]
+pub struct Inner {
+	agents: BTreeMap<String, Agent>,
+	focused: Option<PaneRef>,
+	subscribers: HashMap<String, mpsc::Sender<Command>>,
+}
+
+#[derive(Clone, Default)]
+pub struct AppState {
+	inner: Arc<Mutex<Inner>>,
+	/// Notified whenever something changed that the UI should redraw for.
+	pub dirty: Arc<Notify>,
+}
+
+impl AppState {
+	pub fn new() -> Self {
+		Self::default()
+	}
+
+	fn touch(&self) {
+		self.dirty.notify_waiters();
+	}
+
+	/// Apply an update coming from the pi extension.
+	pub fn apply_agent_update(&self, update: AgentStateUpdate) {
+		let Some(pane_ref) = update.pane_ref else {
+			return;
+		};
+		let key = pane_ref.pane.clone();
+		if key.is_empty() {
+			return;
+		}
+
+		{
+			let mut inner = self.inner.lock().unwrap();
+			if update.state == AgentState::Gone as i32 {
+				inner.agents.remove(&key);
+			} else {
+				// An update for the pane that is currently focused is seen immediately.
+				let focused_here = inner
+					.focused
+					.as_ref()
+					.is_some_and(|f| f.pane == pane_ref.pane);
+				let entry = inner.agents.entry(key).or_insert_with(|| Agent {
+					pane_ref: Some(pane_ref.clone()),
+					state: AgentState::Idle as i32,
+					label: String::new(),
+					agent_kind: String::new(),
+					detail: String::new(),
+					last_update_ms: 0,
+				});
+				entry.pane_ref = Some(pane_ref.clone());
+				entry.state = update.state;
+				if !update.label.is_empty() {
+					entry.label = update.label;
+				}
+				if !update.agent_kind.is_empty() {
+					entry.agent_kind = update.agent_kind;
+				}
+				entry.detail = update.detail;
+				entry.last_update_ms = update.timestamp_ms;
+				if focused_here && entry.state == AgentState::Done as i32 {
+					entry.state = AgentState::Idle as i32;
+				}
+			}
+		}
+		self.touch();
+	}
+
+	/// Apply a focus change coming from the tmux plugin.
+	///
+	/// This is where `DONE -> IDLE` happens: bringing a pane to the front means the
+	/// user has seen whatever the agent produced.
+	pub fn apply_focus(&self, event: FocusEvent) {
+		let Some(pane_ref) = event.pane_ref else {
+			return;
+		};
+		{
+			let mut inner = self.inner.lock().unwrap();
+			if let Some(agent) = inner.agents.get_mut(&pane_ref.pane)
+				&& agent.state == AgentState::Done as i32
+			{
+				agent.state = AgentState::Idle as i32;
+			}
+			inner.focused = Some(pane_ref);
+		}
+		self.touch();
+	}
+
+	pub fn snapshot(&self) -> Snapshot {
+		let inner = self.inner.lock().unwrap();
+		let mut groups: BTreeMap<String, Vec<Agent>> = BTreeMap::new();
+		for agent in inner.agents.values() {
+			let session = agent
+				.pane_ref
+				.as_ref()
+				.map(|p| p.session.clone())
+				.unwrap_or_default();
+			groups.entry(session).or_default().push(agent.clone());
+		}
+		let sessions = groups
+			.into_iter()
+			.map(|(session, mut agents)| {
+				agents.sort_by_key(|a| {
+					let p = a.pane_ref.as_ref();
+					(
+						p.map(|p| p.window).unwrap_or(0),
+						p.map(|p| p.pane.clone()).unwrap_or_default(),
+					)
+				});
+				SessionGroup { session, agents }
+			})
+			.collect();
+		Snapshot {
+			sessions,
+			focused: inner.focused.clone(),
+		}
+	}
+
+	pub fn add_subscriber(&self, client_id: String, tx: mpsc::Sender<Command>) {
+		let mut inner = self.inner.lock().unwrap();
+		inner.subscribers.insert(client_id, tx);
+	}
+
+	pub fn remove_subscriber(&self, client_id: &str) {
+		let mut inner = self.inner.lock().unwrap();
+		inner.subscribers.remove(client_id);
+	}
+
+	/// Push a command to every subscribed tmux plugin instance.
+	pub fn broadcast(&self, command: Command) {
+		let senders: Vec<_> = {
+			let inner = self.inner.lock().unwrap();
+			inner.subscribers.values().cloned().collect()
+		};
+		for tx in senders {
+			let command = command.clone();
+			tokio::spawn(async move {
+				let _ = tx.send(command).await;
+			});
+		}
+	}
+}
+
+pub fn now_ms() -> i64 {
+	std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map(|d| d.as_millis() as i64)
+		.unwrap_or(0)
+}

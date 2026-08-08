@@ -1,0 +1,206 @@
+# PAF - Puny Agent Fleet
+
+A continuously running daemon that renders a vertical sidebar of running coding agents
+inside a WezTerm window, next to a tmux pane where the agents actually live.
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│  WezTerm Window                                                      │
+│  ┌──────────────┐  ┌────────────────────────────────────────────┐    │
+│  │  PAF sidebar │  │  tmux (sessions / windows / panes)         │    │
+│  │  ~35 cols    │  │                                            │    │
+│  │  paf-daemon  │  │   pi coding agent instances run here       │    │
+│  └──────────────┘  └────────────────────────────────────────────┘    │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+## Modules
+
+| Module              | Language   | Role                                                        |
+|---------------------|------------|-------------------------------------------------------------|
+| `paf-proto`         | Rust       | Protobuf schema + generated tonic client/server. Source of truth. |
+| `paf-daemon`        | Rust       | gRPC server, state store, ratatui sidebar UI, WezTerm control. |
+| `paf-client`        | Rust       | Thin CLI wrapper over the gRPC client, used by the tmux plugin. |
+| `pi-paf-extension`  | TypeScript | pi extension. Reports agent lifecycle state to the daemon.  |
+| `tmux-plugin`       | Shell      | tmux hooks -> `paf-client`; receives switch requests.       |
+
+## Transport
+
+**gRPC over TCP**, default `127.0.0.1:7878` (override with `PAF_ADDR`).
+
+Rationale for gRPC over the originally considered Unix socket + JSON lines:
+
+- The `.proto` file is a single, typed source of truth shared by Rust and TypeScript.
+- Server streaming gives the daemon a natural push channel to the tmux plugin
+  (`SwitchTo` commands) without polling or a second socket.
+- Both `tonic` (Rust) and `@grpc/grpc-js` (TypeScript) are mature.
+
+Pure shell cannot speak gRPC, so the tmux plugin never talks gRPC directly. It shells
+out to `paf-client`, which is compiled from the same workspace and shares `paf-proto`.
+This also gives us a debugging/scripting CLI for free.
+
+The pi extension speaks gRPC natively via `@grpc/grpc-js` + `@grpc/proto-loader`, loading
+`pi-paf-extension/paf.proto` at runtime. That file is a copy of `proto/paf.proto`; keep it
+in sync with `npm run sync-proto`.
+
+## WezTerm control
+
+The daemon raises the tmux pane with `wezterm cli activate-pane --pane-id <id>`.
+
+Two WSL specific wrinkles, both handled in `paf-daemon/src/wezterm.rs`:
+
+- The Linux `wezterm` on PATH talks to a local mux server, not to the Windows GUI. The
+  daemon therefore prefers `wezterm.exe` when it is on PATH. Override with
+  `PAF_WEZTERM_BIN`.
+- WezTerm does not export `WEZTERM_PANE` into WSL, and `wezterm cli list` exposes neither
+  user vars nor a tty name, so the sidebar cannot identify its own pane. Discovery instead
+  picks the tab containing the narrowest pane (that is the sidebar) and activates the other
+  pane in that tab, regardless of split direction. With more than two panes the widest one
+  wins. Set `PAF_WEZTERM_PANE` to bypass discovery.
+
+The discovered id is cached and invalidated whenever activation fails, so layout changes
+heal on the next click.
+
+## Identity model
+
+tmux pane ids (`%42`) are unique per tmux server and are the **primary key** for an agent.
+Session name, window index and window name travel along for display and for the
+`switch-client -t` / `select-window` / `select-pane` round trip.
+
+```
+PaneRef { session, window, window_name, pane }
+```
+
+## Agent states
+
+| State             | Sidebar rendering                    | Emitted by                         |
+|-------------------|--------------------------------------|------------------------------------|
+| `BUSY`            | yellow braille spinner               | pi `agent_start`, `tool_execution_start` |
+| `DONE`            | green filled dot (unread)            | pi `agent_settled`                 |
+| `IDLE`            | hollow dot (seen)                    | pi `session_start`, daemon on focus |
+| `NEEDS_ATTENTION` | (deferred) magenta `?`               | rpiv-ask-user-question extension   |
+| `GONE`            | entry removed                        | pi `session_shutdown`              |
+
+`agent_end` is deliberately not used: pi may still auto retry, auto compact or process
+queued follow ups afterwards. `agent_settled` is the point where pi will not continue
+on its own.
+
+`DONE -> IDLE` is a **daemon-side** transition driven by `ReportFocus`: when the focused
+pane matches an agent that is `DONE`, the daemon marks it seen. The pi extension never
+needs to know about focus.
+
+## Architecture decision: daemon == sidebar process
+
+`paf-daemon` is a single process that both serves gRPC (background tokio task) and renders
+the ratatui sidebar (foreground). It is launched into the left WezTerm pane. If that pane
+dies, state is lost and rebuilt as agents re-report. A future increment may split
+headless-daemon from UI-client; the gRPC surface already allows it (`GetSnapshot` +
+a UI subscription).
+
+## Theme
+
+Gruvbox dark, hard contrast.
+
+| Role            | Hex       |
+|-----------------|-----------|
+| bg              | `#1d2021` |
+| fg              | `#ebdbb2` |
+| gray            | `#928374` |
+| red             | `#fb4934` |
+| green           | `#b8bb26` |
+| yellow          | `#fabd2f` |
+| blue            | `#83a598` |
+| purple          | `#d3869b` |
+| aqua            | `#8ec07c` |
+| orange          | `#fe8019` |
+
+## Sidebar sketch
+
+```
+ PAF
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ work
+   ⣾ 2 feature/auth
+   ● 3 refactor-db
+   ○ 4 docs-update
+ personal
+=> ⣾ 1 side-project
+```
+
+- Bold section heading per tmux session.
+- Indented agent lines; `=>` marks the keyboard cursor when the sidebar has focus.
+- Mouse click on an agent line -> `SwitchTo` pushed to the tmux plugin.
+- Width adapts; labels are truncated with an ellipsis.
+
+## Repo layout
+
+```
+paf/
+├── Cargo.toml              workspace
+├── AGENTS.md
+├── proto/paf.proto         schema, source of truth
+├── paf-proto/              build.rs + generated tonic bindings
+├── paf-daemon/
+├── paf-client/
+├── pi-paf-extension/       TypeScript pi extension (index.ts + synced paf.proto)
+├── tmux-plugin/            paf.tmux + scripts
+└── sounds/                 notification sounds
+```
+
+## Build
+
+```bash
+cargo build --workspace --release    # needs protoc on PATH
+cd pi-paf-extension && npm install
+```
+
+## Install
+
+pi extension, symlinked so `/reload` picks up edits:
+
+```bash
+ln -s /home/rommel/software/paf/pi-paf-extension ~/.pi/agent/extensions/paf
+```
+
+tmux plugin, in `~/.tmux.conf`:
+
+```tmux
+run-shell /home/rommel/software/paf/tmux-plugin/paf.tmux
+```
+
+Sidebar, in the left WezTerm pane:
+
+```bash
+paf-daemon
+```
+
+## Environment
+
+| Variable            | Default            | Meaning                                    |
+|---------------------|--------------------|--------------------------------------------|
+| `PAF_ADDR`          | `127.0.0.1:7878`   | daemon listen / connect address            |
+| `PAF_LOG`           | `info`             | tracing filter                             |
+| `PAF_LOG_FILE`      | unset              | log file; without it logs are dropped      |
+| `PAF_CLIENT`        | autodetected       | path to the `paf-client` binary            |
+| `PAF_WEZTERM_BIN`   | `wezterm.exe`      | wezterm binary the daemon drives           |
+| `PAF_WEZTERM_PANE`  | discovered         | explicit wezterm pane id of the tmux side  |
+
+## Keys
+
+| Key             | Action                          |
+|-----------------|---------------------------------|
+| `j` / `Down`    | next agent                      |
+| `k` / `Up`      | previous agent                  |
+| `Enter`         | switch tmux to that pane, raise WezTerm |
+| left click      | same as `Enter`                 |
+| `q` / `Ctrl+C`  | quit                            |
+
+The `=>` cursor is only drawn while the sidebar pane has keyboard focus, which the daemon
+learns from terminal focus reporting.
+
+## Conventions
+
+- Rust edition 2024, `tokio` + `tonic`.
+- No em dashes in code or comments.
+- Tabs for indentation in TypeScript and shell; Rust is formatted by `rustfmt` (tabs via
+  `rustfmt.toml` is not supported, so Rust keeps spaces as emitted by rustfmt).
