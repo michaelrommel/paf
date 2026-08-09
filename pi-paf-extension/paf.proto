@@ -3,13 +3,19 @@ syntax = "proto3";
 package paf.v1;
 
 // Location of an agent inside the tmux server.
-// `pane` (a tmux pane id such as "%42") is the primary key; the other fields are
-// carried along for display and for the switch round trip.
+//
+// A tmux pane id such as "%42" is unique per tmux server, and with remote hosts
+// reporting through an ssh tunnel there is more than one of those. The primary
+// key is therefore the pair (`host`, `pane`).
+//
+// `host` is the reporter's hostname, or `PAF_HOST` when set. Empty means "the
+// machine the daemon runs on", which is what pre-remote clients send.
 message PaneRef {
 	string session = 1;
 	uint32 window = 2;
 	string window_name = 3;
 	string pane = 4;
+	string host = 5;
 }
 
 enum AgentState {
@@ -73,6 +79,17 @@ message TmuxSession {
 message SessionList {
 	repeated TmuxSession sessions = 1;
 	int64 timestamp_ms = 2;
+	// Host these sessions live on. A report replaces only that host's sessions and
+	// reaps only that host's agents, so one tmux server can never erase another.
+	string host = 4;
+	// Every pane id the tmux server currently has, across all sessions. The daemon
+	// uses this to reap agents whose pane died without anyone getting to report it,
+	// which is the normal case when tmux tears down its last session and kills the
+	// hook jobs before they run.
+	//
+	// Only meaningful together with `sessions`: an empty list next to a non empty
+	// `sessions` means the sender does not know, and nothing is reaped.
+	repeated string live_panes = 3;
 }
 
 enum ClientKind {
@@ -86,6 +103,10 @@ enum ClientKind {
 message SubscribeRequest {
 	string client_id = 1;
 	ClientKind kind = 2;
+	// Host this plugin drives. A SwitchTo goes only to subscribers whose host
+	// matches the target pane, so the remote plugin never tries to select a
+	// session that lives on the local tmux server.
+	string host = 3;
 }
 
 message SwitchTo {
@@ -120,6 +141,12 @@ message Agent {
 
 message SessionGroup {
 	string session = 1;
+	// Host this session lives on, empty for the daemon's own machine.
+	string host = 6;
+	// True when any session on this host is attached, that is, when the user could
+	// actually be switched there. Groups are ordered reachable first, and the
+	// sidebar draws a separator at the boundary.
+	bool reachable = 7;
 	repeated Agent agents = 2;
 	// Zero when the tmux plugin has not reported yet, for example just after the
 	// daemon restarted.

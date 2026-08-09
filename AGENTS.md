@@ -26,7 +26,8 @@ inside a WezTerm window, next to a tmux pane where the agents actually live.
 
 ## Transport
 
-**gRPC over TCP**, default `127.0.0.1:7878` (override with `PAF_ADDR`).
+**gRPC over TCP**, default `127.0.0.1:7878` (override with `PAF_ADDR`). Remote machines
+reach the same address through an ssh reverse tunnel, see "Remote hosts" below.
 
 Rationale for gRPC over the originally considered Unix socket + JSON lines:
 
@@ -149,6 +150,41 @@ restarted daemon showed zero counts and dropped agent-less sessions until the 30
 A session row is selectable and activating it sends a `SwitchTo` with an empty pane,
 which `paf-client` treats as "switch to the session and leave the window and pane alone".
 
+## Liveness
+
+Every report of death comes from inside tmux, and tmux cannot report its own. Measured
+against a scratch server (`tmux -L paftest`):
+
+| what happened                             | `pane-exited` | `session-closed` |
+|-------------------------------------------|---------------|------------------|
+| pane process exits, other sessions alive  | fires         | fires            |
+| `kill-session`, other sessions alive      | does not fire | fires            |
+| the last session closes, server exits     | nothing runs  | nothing runs     |
+
+The last row is the killer: tmux kills its backgrounded `run-shell` jobs while tearing
+the server down, so not even a bare `echo` executes, and `listen.sh` with its 30 s
+backstop dies along with them. Closing the last agent pane therefore left the agent and
+its session in the sidebar forever. `kill-pane` on a running agent is the smaller version
+of the same hole, since pi never gets to run `session_shutdown` either.
+
+So the daemon asks rather than waiting to be told. `paf-daemon/src/poll.rs` spawns
+`paf-client sessions` every 5 s, off the UI thread and killed after 4 s, exactly like the
+wezterm calls. tmux knowledge stays in `paf-client`, which pushes the result back through
+the normal `ReportSessions` RPC.
+
+That report now carries `live_panes`, every pane id the tmux server has. tmux is
+authoritative for which panes exist, so `apply_sessions` drops any agent that is not in
+the list, and clears the focus if the focused pane is gone. Two rules keep it honest:
+
+- the pane listing is required in `paf-client`, not best effort. A session list with no
+  panes would read as "every agent died", so a failing `list-panes` aborts the report.
+- an empty `live_panes` next to a non empty `sessions` means the sender does not know and
+  reaps nothing. Both empty is the honest answer of a machine with no tmux server, and is
+  what finally empties the sidebar.
+
+Without the reap, an empty session list alone would not have helped: `snapshot` recreates
+a group for every surviving agent, so a stale agent kept resurrecting its session heading.
+
 ## Identity model
 
 tmux pane ids (`%42`) are unique per tmux server and are the **primary key** for an agent.
@@ -156,8 +192,77 @@ Session name, window index and window name travel along for display and for the
 `switch-client -t` / `select-window` / `select-pane` round trip.
 
 ```
-PaneRef { session, window, window_name, pane }
+PaneRef { host, session, window, window_name, pane }
 ```
+
+`host` is the reporter's hostname, or `PAF_HOST` when set, shortened to the first
+label. The daemon stores its own machine as the empty string, so a purely local setup
+and a client predating remote support are indistinguishable on the wire.
+
+## Remote hosts
+
+The daemon is the part bolted to the speakers and the window manager; the tmux plugin
+and the pi extension are the parts that must sit next to the agents. So remote support
+moves the reporters, not the daemon: an **ssh reverse tunnel** makes the local daemon
+reachable from the remote machine.
+
+```
+Host workstation
+    RemoteForward 7878 127.0.0.1:7878
+```
+
+The remote `paf-client` and pi extension then connect to `127.0.0.1:7878` on the remote
+and land on the local daemon. Nothing listens on the remote, nothing is exposed, and
+`Subscribe` streams `SwitchTo` back down the same connection. Chimes and WezTerm control
+keep working because the daemon never left. `paf-client`, the tmux plugin and the pi
+extension still have to be installed on the remote; that is not the daemon's job.
+
+A second warning about the port already being forwarded, from a second ssh into the same
+host, is harmless: the first tunnel still serves.
+
+Three things follow from there being more than one tmux server:
+
+- **Keying.** `%42` restarts at `%0` on every tmux server, so agents and sessions are
+  keyed by `(host, pane)` and `(host, session)`. A `ReportSessions` replaces and reaps
+  only its own host's entries, or one machine's report would read as "every agent
+  everywhere died".
+- **Routing.** `SubscribeRequest` carries the plugin's host and a `SwitchTo` goes only to
+  matching subscribers. Broadcasting would make the remote tmux `switch-client` to a
+  session name that only exists locally and land somewhere arbitrary.
+- **Silence.** A dropped tunnel announces nothing, so a remote host that has said nothing
+  for 90 s is dropped along with its agents. The local machine is never pruned this way:
+  the liveness poll speaks for it, and a missing `paf-client` would otherwise empty the
+  whole sidebar.
+
+Remote reaping runs at the 30 s cadence of `listen.sh`, not the daemon's 5 s poll, since
+`poll.rs` only knows the local tmux.
+
+### Layout
+
+One WezTerm window, one tab, one sidebar, one big pane. A second tab would scroll the
+sidebar out of view and a second split would start a second daemon, so the big pane is
+the only place work happens. The remote is reached by detaching the local tmux and
+attaching the remote one in its place. Local agents keep running, keep reporting and keep
+chiming; they are simply below the separator until you come back.
+
+Because the target is always the same WezTerm pane, `wezterm.rs` needs no notion of hosts.
+
+### Reachability
+
+A host is **reachable** when any of its sessions has an attached tmux client, which is
+exactly when `switch-client` has something to switch. Groups are ordered reachable first
+and a `detached` separator marks the boundary. Ordering on attachment rather than on "is
+it remote" means the order follows the user: detaching the remote and coming home flips it
+back with nothing configured, and it is meaningful on a machine that has never seen a
+remote.
+
+Rows below the separator render dimmed and activating one does nothing. Their state glyph
+keeps its colour, because a green dot is still true and still the reason to look.
+
+A detached tmux server also emits no focus events, so the pane that was focused when the
+last client left would stay focused forever and silently suppress every chime on that
+host. `apply_sessions` therefore clears the focus for a host with no attached session.
+Detaching is the normal way into the remote workflow, so this is not an edge case.
 
 ## Agent states
 
@@ -253,7 +358,7 @@ An agent normally reports `GONE` itself from pi's `session_shutdown`. That repor
 awaited rather than fired and forgotten, because closing the gRPC channel underneath an
 in-flight call cancels it, which used to leave dead agents in the sidebar forever. The
 `pane-exited` hook is the backstop for panes that are killed outright and never get to
-report anything.
+report anything, and the liveness poll above is the backstop for that.
 
 Focus reports also **heal stale locations**. An agent reports where it lives, but a
 tmux session or window can be renamed at any time, and the agent only re-reads its
@@ -290,22 +395,34 @@ Gruvbox dark, hard contrast.
 ## Sidebar sketch
 
 ```
- PAF (Puny Agent Fleet) · 3 agents
+      PAF (Puny Agent Fleet)
+             4 agents
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
- fleetsuite
-   ○ 1 fleetsuite
-        fix/login
-                                  <- blank line between sessions
- paf                              <- bg1: session of the focused pane
-   ⣽ 1 paf                        <- bg2: the focused pane itself
-        main
-   ● 2 logsanitiz                 <- bg1
+ workstation                      <- host heading, only when >1 host reports
+ fleetsuite                      ▐
+   ○ 1 fleetsuite                ▐ <- scrollbar, only while the rows overflow
+        fix/login                ▐
+                                 │ <- blank line between sessions
+ paf                             │ <- bg1: session of the focused pane
+   ⣽ 1 paf                       │ <- bg2: the focused pane itself
+        main                     │
+   ● 2 logsanitiz                │ <- bg1
         feature/very-long-branch-…
+
+──  detached  ─────────────────── <- everything below runs unattended
+ thinkpad
+ dotfiles
+   ○ 1 dotfiles
+        main
 
  v0.2.0 · 8db63e1                 <- pinned to the last row
 ```
 
-- Bold section heading per tmux session.
+- The heading is three rows: the title centred, the agent count centred below it,
+  then a rule.
+- Bold section heading per tmux session, and a host heading above the first session of
+  each host. The host heading is suppressed while only one host reports, so a purely
+  local sidebar looks exactly as it did before.
 - A blank line separates sessions.
 - The session containing the focused pane is highlighted as a block with `bg1`,
   covering its heading, its agents and their branch lines. The agent in the focused
@@ -318,7 +435,23 @@ Gruvbox dark, hard contrast.
   `wezterm ls-fonts --text` before using it; the codicon range above `ec1e` is not
   covered by VictorMono NF and renders as tofu.
 - Mouse click on an agent or its branch line -> `SwitchTo` pushed to the tmux plugin.
+- Scrolling follows the keyboard cursor, and only selectable rows take it. A selection
+  therefore drags its secondary lines along: the scroll goes far enough to reveal the
+  counts line under a session and the branch line under an agent. Without that the
+  bottom-most secondary line sat below the deepest reachable selection and could never
+  be scrolled out from behind the version footer. Trailing blanks, separators and host
+  headings belong to the *next* block and are excluded, so scrolling does not overshoot.
 - Width adapts; labels and branches are truncated with an ellipsis.
+- A `Scrollbar` covers the last column of the list area, and only while the rows
+  overflow it: `▐` thumb over a `│` track, no arrow heads, since two of the few rows
+  a short sidebar has would otherwise go to decoration. Rows still pad to the full
+  width so a highlighted block reaches the edge underneath it, and the bar carries a
+  foreground colour only, so ratatui patches the cell and the highlight shows through.
+  Row text stops one column short while it is visible. The length handed to
+  `ScrollbarState` is the number of scroll **positions** (`rows - viewport + 1`), not
+  the number of rows: ratatui only puts the thumb against the far end when
+  `position == content_length - 1`, so passing the row count left the thumb short of
+  the bottom by a viewport height.
 - The last row is reserved for `v<version> · <git hash>`, the hash baked in by
   `paf-daemon/build.rs`. Clicks on that row and on the padding above it are ignored.
 
@@ -381,9 +514,10 @@ paf-daemon
 | Variable            | Default            | Meaning                                    |
 |---------------------|--------------------|--------------------------------------------|
 | `PAF_ADDR`          | `127.0.0.1:7878`   | daemon listen / connect address            |
+| `PAF_HOST`          | hostname           | name this machine reports itself under     |
 | `PAF_LOG`           | `info`             | tracing filter                             |
 | `PAF_LOG_FILE`      | unset              | log file; without it logs are dropped      |
-| `PAF_CLIENT`        | autodetected       | path to the `paf-client` binary            |
+| `PAF_CLIENT`        | autodetected       | path to `paf-client`, for the plugin and the poll |
 | `PAF_WEZTERM_BIN`   | `wezterm.exe`      | wezterm binary the daemon drives           |
 | `PAF_WEZTERM_PANE`  | discovered         | explicit wezterm pane id of the tmux side  |
 | `PAF_WEZTERM_SOCKET`| newest gui-sock-*  | explicit wezterm GUI socket path            |
@@ -410,5 +544,6 @@ learns from terminal focus reporting.
 
 - Rust edition 2024, `tokio` + `tonic`.
 - No em dashes in code or comments.
-- Tabs for indentation in TypeScript and shell; Rust is formatted by `rustfmt` (tabs via
-  `rustfmt.toml` is not supported, so Rust keeps spaces as emitted by rustfmt).
+- Tabs for indentation everywhere: TypeScript, shell, and Rust through
+  `rustfmt.toml` (`hard_tabs = true`). Running `cargo fmt` without it silently
+  reindents the whole workspace with spaces.

@@ -11,7 +11,10 @@ use paf_proto::v1::{
 const DEFAULT_ADDR: &str = "127.0.0.1:7878";
 
 #[derive(Parser)]
-#[command(name = "paf-client", about = "CLI bridge between tmux and the paf daemon")]
+#[command(
+	name = "paf-client",
+	about = "CLI bridge between tmux and the paf daemon"
+)]
 struct Cli {
 	/// Daemon address, defaults to $PAF_ADDR or 127.0.0.1:7878.
 	#[arg(long, global = true)]
@@ -156,6 +159,7 @@ async fn main() -> Result<()> {
 				.subscribe(SubscribeRequest {
 					client_id,
 					kind: ClientKind::Tmux as i32,
+					host: paf_proto::host::local().to_string(),
 				})
 				.await?
 				.into_inner();
@@ -163,11 +167,13 @@ async fn main() -> Result<()> {
 			// Subscribing means the daemon is up, and it may be up because it just
 			// restarted with no idea which sessions exist. Seed it immediately
 			// rather than leaving the sidebar wrong until the next hook or timer.
-			if let Ok(sessions) = list_sessions() {
+			if let Ok((sessions, live_panes)) = list_sessions() {
 				let _ = client
 					.report_sessions(SessionList {
 						sessions,
 						timestamp_ms: now_ms(),
+						host: paf_proto::host::local().to_string(),
+						live_panes,
 					})
 					.await;
 			}
@@ -185,6 +191,7 @@ async fn main() -> Result<()> {
 				.report_agent_state(AgentStateUpdate {
 					pane_ref: Some(PaneRef {
 						pane,
+						host: paf_proto::host::local().to_string(),
 						..Default::default()
 					}),
 					state: AgentState::Gone as i32,
@@ -194,10 +201,13 @@ async fn main() -> Result<()> {
 				.await?;
 		}
 		Cmd::Sessions => {
+			let (sessions, live_panes) = list_sessions()?;
 			client
 				.report_sessions(SessionList {
-					sessions: list_sessions()?,
+					sessions,
 					timestamp_ms: now_ms(),
+					host: paf_proto::host::local().to_string(),
+					live_panes,
 				})
 				.await?;
 		}
@@ -222,7 +232,10 @@ fn resolve_pane(pane: Option<&str>) -> Result<PaneRef> {
 
 	let output = cmd.output().context("failed to run tmux")?;
 	if !output.status.success() {
-		anyhow::bail!("tmux display-message failed: {}", String::from_utf8_lossy(&output.stderr));
+		anyhow::bail!(
+			"tmux display-message failed: {}",
+			String::from_utf8_lossy(&output.stderr)
+		);
 	}
 	let line = String::from_utf8(output.stdout)?;
 	let parts: Vec<&str> = line.trim_end().split('\t').collect();
@@ -234,14 +247,23 @@ fn resolve_pane(pane: Option<&str>) -> Result<PaneRef> {
 		window: parts[1].parse().unwrap_or(0),
 		window_name: parts[2].to_string(),
 		pane: parts[3].to_string(),
+		// Which machine this tmux server runs on. The daemon may be reached through
+		// an ssh reverse tunnel, in which case it is a different one.
+		host: paf_proto::host::local().to_string(),
 	})
 }
 
-/// Enumerate every tmux session with its window and pane counts.
+/// Enumerate every tmux session with its window and pane counts, plus every live
+/// pane id.
 ///
 /// Two calls: tmux reports `session_windows` directly but has no per-session pane
-/// count, so the panes are listed across all sessions and tallied.
-fn list_sessions() -> Result<Vec<TmuxSession>> {
+/// count, so the panes are listed across all sessions and tallied. The same listing
+/// yields the pane ids the daemon reaps dead agents with.
+///
+/// The pane listing is required rather than best effort. A session list carrying no
+/// panes tells the daemon that every agent has died, so failing to produce one must
+/// abort the report instead of sending a half truth.
+fn list_sessions() -> Result<(Vec<TmuxSession>, Vec<String>)> {
 	let output = ProcCommand::new("tmux")
 		.args([
 			"list-sessions",
@@ -251,21 +273,33 @@ fn list_sessions() -> Result<Vec<TmuxSession>> {
 		.output()
 		.context("failed to run tmux list-sessions")?;
 	if !output.status.success() {
-		// No server running means no sessions, which is not an error.
-		return Ok(Vec::new());
+		// No server running means no sessions and no panes, which is not an error.
+		// It is in fact the report that empties the sidebar after the last session
+		// closed and took the tmux server down with it.
+		return Ok((Vec::new(), Vec::new()));
 	}
 
 	let panes = ProcCommand::new("tmux")
-		.args(["list-panes", "-a", "-F", "#{session_name}"])
+		.args(["list-panes", "-a", "-F", "#{session_name}\t#{pane_id}"])
 		.output()
 		.context("failed to run tmux list-panes")?;
+	if !panes.status.success() {
+		anyhow::bail!(
+			"tmux list-panes failed: {}",
+			String::from_utf8_lossy(&panes.stderr)
+		);
+	}
 	let mut pane_counts: HashMap<String, u32> = HashMap::new();
-	if panes.status.success() {
-		for line in String::from_utf8_lossy(&panes.stdout).lines() {
-			let name = line.trim();
-			if !name.is_empty() {
-				*pane_counts.entry(name.to_string()).or_default() += 1;
-			}
+	let mut live_panes = Vec::new();
+	for line in String::from_utf8_lossy(&panes.stdout).lines() {
+		let Some((name, pane)) = line.split_once('\t') else {
+			continue;
+		};
+		if !name.is_empty() {
+			*pane_counts.entry(name.to_string()).or_default() += 1;
+		}
+		if !pane.is_empty() {
+			live_panes.push(pane.to_string());
 		}
 	}
 
@@ -283,7 +317,7 @@ fn list_sessions() -> Result<Vec<TmuxSession>> {
 			name,
 		});
 	}
-	Ok(sessions)
+	Ok((sessions, live_panes))
 }
 
 fn switch_to(pane_ref: &PaneRef) {

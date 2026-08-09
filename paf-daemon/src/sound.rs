@@ -131,10 +131,13 @@ fn player() -> Option<(String, Vec<String>)> {
 		("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"]),
 	];
 
-	CANDIDATES.iter().find(|(name, _)| crate::util::command_exists(name)).map(|(name, args)| {
-		(
-			(*name).to_string(),
-			args.iter().map(|a| (*a).to_string()).collect(),
-		)
-	})
+	CANDIDATES
+		.iter()
+		.find(|(name, _)| crate::util::command_exists(name))
+		.map(|(name, args)| {
+			(
+				(*name).to_string(),
+				args.iter().map(|a| (*a).to_string()).collect(),
+			)
+		})
 }

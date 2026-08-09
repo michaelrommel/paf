@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -21,6 +22,16 @@ const CALL_DEADLINE_MS = 2_000;
 const GIT_CACHE_MS = 5_000;
 /** tmux sessions and windows get renamed, so the pane lookup expires too. */
 const PANE_CACHE_MS = 5_000;
+
+/**
+ * Which machine this agent runs on.
+ *
+ * The daemon can be reached through an ssh reverse tunnel, so several tmux servers
+ * may report into the same sidebar, and a tmux pane id is only unique per server.
+ * The daemon treats its own hostname as the local one. PAF_HOST overrides, because
+ * a hostname is not always the name you ssh to.
+ */
+const HOST = (process.env.PAF_HOST || hostname()).trim().split(".")[0];
 
 /**
  * Public event contract of @juicesharp/rpiv-ask-user-question.
@@ -52,6 +63,7 @@ interface PaneRef {
 	window: number;
 	windowName: string;
 	pane: string;
+	host: string;
 }
 
 interface GitInfo {
@@ -209,6 +221,7 @@ class PafReporter {
 					window: Number.parseInt(parts[1], 10) || 0,
 					windowName: parts[2],
 					pane: parts[3],
+					host: HOST,
 				};
 			}
 		} catch {

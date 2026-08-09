@@ -67,7 +67,8 @@ impl Paf for PafService {
 		let (raw_tx, mut raw_rx) = mpsc::channel::<Command>(32);
 		let (tx, rx) = mpsc::channel::<Result<Command, Status>>(32);
 
-		self.state.add_subscriber(client_id.clone(), raw_tx);
+		self.state
+			.add_subscriber(client_id.clone(), req.host, raw_tx);
 
 		let state = self.state.clone();
 		tokio::spawn(async move {

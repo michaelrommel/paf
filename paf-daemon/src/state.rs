@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use paf_proto::v1::{
@@ -7,17 +7,42 @@ use paf_proto::v1::{
 };
 use tokio::sync::{Notify, mpsc};
 
-/// Everything the daemon knows, guarded by a single mutex.
+/// How long a remote host may stay silent before it is dropped.
 ///
-/// The map is keyed by tmux pane id, which is unique per tmux server and therefore
-/// the natural primary key for an agent.
+/// A remote reports through an ssh reverse tunnel, and when that tunnel goes away
+/// nothing announces it: no `GONE`, no empty session list, just silence. Its agents
+/// would otherwise sit in the sidebar forever. The local machine is never pruned
+/// this way, because the liveness poll already speaks for it and a missing
+/// `paf-client` would empty the whole sidebar.
+const HOST_TTL_MS: i64 = 90_000;
+
+/// Identity of an agent: a tmux pane id is unique per tmux server, and with remote
+/// hosts reporting into the same daemon there is more than one server.
+type AgentKey = (String, String);
+
+/// Identity of a tmux session, for the same reason.
+type SessionKey = (String, String);
+
+/// The daemon's own machine is stored as the empty host, so that a purely local
+/// setup and a client predating remote support look identical.
+fn norm_host(host: &str) -> String {
+	if host.is_empty() || host == paf_proto::host::local() {
+		String::new()
+	} else {
+		host.to_string()
+	}
+}
+
+/// Everything the daemon knows, guarded by a single mutex.
 #[derive(Default)]
 pub struct Inner {
-	agents: BTreeMap<String, Agent>,
-	/// Every tmux session, agent or not, as last reported by the plugin.
-	sessions: BTreeMap<String, TmuxSession>,
+	agents: BTreeMap<AgentKey, Agent>,
+	/// Every tmux session, agent or not, as last reported by the plugin on its host.
+	sessions: BTreeMap<SessionKey, TmuxSession>,
+	/// Last time each remote host said anything, for the TTL above.
+	hosts_seen: HashMap<String, i64>,
 	focused: Option<PaneRef>,
-	subscribers: HashMap<String, mpsc::Sender<Command>>,
+	subscribers: HashMap<String, (String, mpsc::Sender<Command>)>,
 }
 
 #[derive(Clone, Default)]
@@ -38,17 +63,19 @@ impl AppState {
 
 	/// Apply an update coming from the pi extension.
 	pub fn apply_agent_update(&self, update: AgentStateUpdate) {
-		let Some(pane_ref) = update.pane_ref else {
+		let Some(mut pane_ref) = update.pane_ref else {
 			return;
 		};
-		let key = pane_ref.pane.clone();
-		if key.is_empty() {
+		pane_ref.host = norm_host(&pane_ref.host);
+		if pane_ref.pane.is_empty() {
 			return;
 		}
+		let key = (pane_ref.host.clone(), pane_ref.pane.clone());
 
 		let mut chime = None;
 		{
 			let mut inner = self.inner.lock().unwrap();
+			inner.mark_seen(&pane_ref.host);
 			if update.state == AgentState::Gone as i32 {
 				inner.agents.remove(&key);
 			} else {
@@ -56,7 +83,7 @@ impl AppState {
 				let focused_here = inner
 					.focused
 					.as_ref()
-					.is_some_and(|f| f.pane == pane_ref.pane);
+					.is_some_and(|f| same_pane(f, &pane_ref));
 				let known = inner.agents.contains_key(&key);
 				let entry = inner.agents.entry(key).or_insert_with(|| Agent {
 					pane_ref: Some(pane_ref.clone()),
@@ -131,12 +158,15 @@ impl AppState {
 	/// without ordering guarantees, so an out-of-order blur must not wipe a focus that
 	/// has already moved on.
 	pub fn apply_focus(&self, event: FocusEvent) {
-		let Some(pane_ref) = event.pane_ref else {
+		let Some(mut pane_ref) = event.pane_ref else {
 			return;
 		};
+		pane_ref.host = norm_host(&pane_ref.host);
 		{
 			let mut inner = self.inner.lock().unwrap();
-			if let Some(agent) = inner.agents.get_mut(&pane_ref.pane) {
+			inner.mark_seen(&pane_ref.host);
+			let key = (pane_ref.host.clone(), pane_ref.pane.clone());
+			if let Some(agent) = inner.agents.get_mut(&key) {
 				agent.pane_ref = Some(pane_ref.clone());
 				if !event.blurred && agent.state == AgentState::Done as i32 {
 					agent.state = AgentState::Idle as i32;
@@ -146,7 +176,7 @@ impl AppState {
 				if inner
 					.focused
 					.as_ref()
-					.is_some_and(|f| f.pane == pane_ref.pane)
+					.is_some_and(|f| same_pane(f, &pane_ref))
 				{
 					inner.focused = None;
 				}
@@ -157,42 +187,99 @@ impl AppState {
 		self.touch();
 	}
 
-	/// Replace the known tmux sessions.
+	/// Replace the known tmux sessions of one host and reap its dead agents.
 	///
 	/// Sent as a complete list rather than deltas, so a missed hook cannot leave a
 	/// session behind that no longer exists.
+	///
+	/// The pane ids are what makes this authoritative for agents too. An agent
+	/// normally reports `GONE` itself and the `pane-exited` hook is the backstop, but
+	/// neither survives tmux closing its last session: tmux kills the backgrounded
+	/// hook jobs as it tears the server down, so nothing is ever reported and the
+	/// dead agent used to sit in the sidebar forever. tmux is authoritative for which
+	/// panes exist, so anything not in the list is gone.
+	///
+	/// An empty pane list next to a non empty session list means the sender does not
+	/// know rather than "nothing is alive", and reaps nothing. Both empty is the
+	/// honest answer of a machine with no tmux server, and empties the sidebar.
+	///
+	/// Everything here is scoped to `list.host`. Each tmux server only knows its own
+	/// panes, so a report from one host must never reap or replace another's.
 	pub fn apply_sessions(&self, list: SessionList) {
+		let host = norm_host(&list.host);
 		{
 			let mut inner = self.inner.lock().unwrap();
-			inner.sessions = list
-				.sessions
-				.into_iter()
-				.map(|session| (session.name.clone(), session))
-				.collect();
+			inner.mark_seen(&host);
+			let reap = !list.live_panes.is_empty() || list.sessions.is_empty();
+			if reap {
+				let live: HashSet<&str> = list.live_panes.iter().map(String::as_str).collect();
+				inner
+					.agents
+					.retain(|(h, pane), _| *h != host || live.contains(pane.as_str()));
+				// A focus on a pane that no longer exists would keep highlighting a
+				// row that is not there and keep suppressing chimes for its session.
+				if inner
+					.focused
+					.as_ref()
+					.is_some_and(|f| f.host == host && !live.contains(f.pane.as_str()))
+				{
+					inner.focused = None;
+				}
+			}
+			inner.sessions.retain(|(h, _), _| *h != host);
+			let attached_anywhere = list.sessions.iter().any(|s| s.attached);
+			for session in list.sessions {
+				inner
+					.sessions
+					.insert((host.clone(), session.name.clone()), session);
+			}
+			// A detached tmux server emits no focus events at all, so whatever pane was
+			// focused when the last client left would stay focused forever, silently
+			// suppressing the chime for every agent on that host. Detaching is the
+			// normal way into the remote workflow, where the local tmux keeps running
+			// with agents in it, so this is not an edge case.
+			if inner.focused.as_ref().is_some_and(|f| f.host == host) && !attached_anywhere {
+				inner.focused = None;
+			}
 		}
 		self.touch();
 	}
 
 	pub fn snapshot(&self) -> Snapshot {
-		let inner = self.inner.lock().unwrap();
-		let mut groups: BTreeMap<String, Vec<Agent>> = BTreeMap::new();
+		let mut inner = self.inner.lock().unwrap();
+		inner.prune_stale_hosts();
+		// A host is reachable when it has an attached tmux client: switching to one of
+		// its sessions can actually put it in front of the user. A host whose sessions
+		// are all detached still runs agents and still chimes, it just cannot be
+		// switched to until it is attached again.
+		let reachable: HashSet<String> = inner
+			.sessions
+			.iter()
+			.filter(|(_, meta)| meta.attached)
+			.map(|((host, _), _)| host.clone())
+			.collect();
+
+		let mut groups: BTreeMap<SessionKey, Vec<Agent>> = BTreeMap::new();
 		// Every tmux session gets a group, so sessions without agents are visible.
-		for name in inner.sessions.keys() {
-			groups.entry(name.clone()).or_default();
+		for key in inner.sessions.keys() {
+			groups.entry(key.clone()).or_default();
 		}
 		// An agent whose session the plugin has not reported still gets one, which
 		// keeps agents visible if the session list is stale or missing.
-		for agent in inner.agents.values() {
+		for (key, agent) in &inner.agents {
 			let session = agent
 				.pane_ref
 				.as_ref()
 				.map(|p| p.session.clone())
 				.unwrap_or_default();
-			groups.entry(session).or_default().push(agent.clone());
+			groups
+				.entry((key.0.clone(), session))
+				.or_default()
+				.push(agent.clone());
 		}
-		let sessions = groups
+		let mut sessions: Vec<SessionGroup> = groups
 			.into_iter()
-			.map(|(session, mut agents)| {
+			.map(|((host, session), mut agents)| {
 				agents.sort_by_key(|a| {
 					let p = a.pane_ref.as_ref();
 					(
@@ -200,9 +287,11 @@ impl AppState {
 						p.map(|p| p.pane.clone()).unwrap_or_default(),
 					)
 				});
-				let meta = inner.sessions.get(&session);
+				let meta = inner.sessions.get(&(host.clone(), session.clone()));
 				SessionGroup {
 					session,
+					reachable: reachable.contains(&host),
+					host,
 					agents,
 					windows: meta.map(|m| m.windows).unwrap_or(0),
 					panes: meta.map(|m| m.panes).unwrap_or(0),
@@ -210,15 +299,22 @@ impl AppState {
 				}
 			})
 			.collect();
+		// Reachable hosts first, so the machine the user is actually sitting in front
+		// of is at the top. Sorting on attachment rather than on "is it remote" means
+		// the order follows the user: detaching the remote and coming home flips it
+		// back without anything being configured. The map iteration already ordered
+		// by (host, session), and the sort is stable, so hosts stay contiguous.
+		sessions.sort_by_key(|group| !group.reachable);
+
 		Snapshot {
 			sessions,
 			focused: inner.focused.clone(),
 		}
 	}
 
-	pub fn add_subscriber(&self, client_id: String, tx: mpsc::Sender<Command>) {
+	pub fn add_subscriber(&self, client_id: String, host: String, tx: mpsc::Sender<Command>) {
 		let mut inner = self.inner.lock().unwrap();
-		inner.subscribers.insert(client_id, tx);
+		inner.subscribers.insert(client_id, (norm_host(&host), tx));
 	}
 
 	pub fn remove_subscriber(&self, client_id: &str) {
@@ -226,13 +322,24 @@ impl AppState {
 		inner.subscribers.remove(client_id);
 	}
 
-	/// Push a command to every subscribed tmux plugin instance.
-	pub fn broadcast(&self, command: Command) {
+	/// Push a command to the tmux plugin instances running on one host.
+	///
+	/// Every subscriber used to get every command, which was harmless with a single
+	/// tmux server and wrong with two: the remote plugin would try to `switch-client`
+	/// to a session that only exists locally, and land on whatever tmux picked
+	/// instead.
+	pub fn send_to_host(&self, host: &str, command: Command) {
+		let host = norm_host(host);
 		let senders: Vec<_> = {
 			let inner = self.inner.lock().unwrap();
-			inner.subscribers.values().cloned().collect()
+			inner
+				.subscribers
+				.values()
+				.filter(|(h, _)| *h == host)
+				.map(|(_, tx)| tx.clone())
+				.collect()
 		};
-		tracing::debug!(subscribers = senders.len(), "broadcast");
+		tracing::debug!(%host, subscribers = senders.len(), "send");
 		for tx in senders {
 			let command = command.clone();
 			tokio::spawn(async move {
@@ -242,9 +349,211 @@ impl AppState {
 	}
 }
 
+/// Two pane refs name the same pane only when they agree on the host too. tmux
+/// pane ids restart at `%0` on every server, so `%1` locally and `%1` on the remote
+/// are different panes that happen to share a name.
+fn same_pane(a: &PaneRef, b: &PaneRef) -> bool {
+	a.pane == b.pane && a.host == b.host
+}
+
+impl Inner {
+	fn mark_seen(&mut self, host: &str) {
+		if !host.is_empty() {
+			self.hosts_seen.insert(host.to_string(), now_ms());
+		}
+	}
+
+	/// Forget a remote host that has stopped reporting, for example because its ssh
+	/// tunnel died. Only remote hosts: see `HOST_TTL_MS`.
+	fn prune_stale_hosts(&mut self) {
+		let now = now_ms();
+		let stale: Vec<String> = self
+			.hosts_seen
+			.iter()
+			.filter(|(_, seen)| now - **seen > HOST_TTL_MS)
+			.map(|(host, _)| host.clone())
+			.collect();
+		for host in stale {
+			tracing::info!(%host, "host went silent, dropping its agents");
+			self.hosts_seen.remove(&host);
+			self.agents.retain(|(h, _), _| *h != host);
+			self.sessions.retain(|(h, _), _| *h != host);
+			if self.focused.as_ref().is_some_and(|f| f.host == host) {
+				self.focused = None;
+			}
+		}
+	}
+}
+
 pub fn now_ms() -> i64 {
 	std::time::SystemTime::now()
 		.duration_since(std::time::UNIX_EPOCH)
 		.map(|d| d.as_millis() as i64)
 		.unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn pane_ref(session: &str, pane: &str) -> PaneRef {
+		host_pane_ref("", session, pane)
+	}
+
+	fn host_pane_ref(host: &str, session: &str, pane: &str) -> PaneRef {
+		PaneRef {
+			session: session.to_string(),
+			window: 0,
+			window_name: "zsh".to_string(),
+			pane: pane.to_string(),
+			host: host.to_string(),
+		}
+	}
+
+	fn agent(state: &AppState, session: &str, pane: &str) {
+		host_agent(state, "", session, pane);
+	}
+
+	fn host_agent(state: &AppState, host: &str, session: &str, pane: &str) {
+		state.apply_agent_update(AgentStateUpdate {
+			pane_ref: Some(host_pane_ref(host, session, pane)),
+			state: AgentState::Idle as i32,
+			label: pane.to_string(),
+			agent_kind: "pi".to_string(),
+			..Default::default()
+		});
+	}
+
+	fn sessions(names: &[&str], live: &[&str]) -> SessionList {
+		host_sessions("", names, live, true)
+	}
+
+	fn host_sessions(host: &str, names: &[&str], live: &[&str], attached: bool) -> SessionList {
+		SessionList {
+			sessions: names
+				.iter()
+				.map(|name| TmuxSession {
+					name: (*name).to_string(),
+					windows: 1,
+					panes: 1,
+					attached,
+				})
+				.collect(),
+			timestamp_ms: 0,
+			host: host.to_string(),
+			live_panes: live.iter().map(|p| (*p).to_string()).collect(),
+		}
+	}
+
+	fn agent_panes(state: &AppState) -> Vec<String> {
+		state
+			.snapshot()
+			.sessions
+			.into_iter()
+			.flat_map(|group| group.agents)
+			.filter_map(|a| a.pane_ref.map(|p| p.pane))
+			.collect()
+	}
+
+	/// A pane that tmux no longer lists is gone, whether or not anyone reported it.
+	#[test]
+	fn reaps_agents_whose_pane_is_gone() {
+		let state = AppState::new();
+		agent(&state, "alpha", "%1");
+		agent(&state, "beta", "%2");
+
+		state.apply_sessions(sessions(&["alpha", "beta"], &["%1"]));
+
+		assert_eq!(agent_panes(&state), vec!["%1".to_string()]);
+	}
+
+	/// The case that started this: tmux kills its hook jobs while closing the last
+	/// session, so nothing reports GONE and the empty list is the only signal.
+	#[test]
+	fn empty_list_clears_everything() {
+		let state = AppState::new();
+		agent(&state, "alpha", "%1");
+		state.apply_focus(FocusEvent {
+			pane_ref: Some(pane_ref("alpha", "%1")),
+			timestamp_ms: 0,
+			blurred: false,
+		});
+
+		state.apply_sessions(sessions(&[], &[]));
+
+		let snapshot = state.snapshot();
+		assert!(snapshot.sessions.is_empty());
+		assert!(snapshot.focused.is_none());
+	}
+
+	/// A sender that reports sessions but no panes does not know which panes are
+	/// alive, and must not be read as "all of them died".
+	#[test]
+	fn sessions_without_panes_reap_nothing() {
+		let state = AppState::new();
+		agent(&state, "alpha", "%1");
+
+		state.apply_sessions(sessions(&["alpha"], &[]));
+
+		assert_eq!(agent_panes(&state), vec!["%1".to_string()]);
+	}
+
+	/// Pane ids restart at %0 on every tmux server, so the same id on two hosts is
+	/// two different agents and neither report may reap the other.
+	#[test]
+	fn hosts_do_not_reap_each_other() {
+		let state = AppState::new();
+		agent(&state, "alpha", "%1");
+		host_agent(&state, "remote", "beta", "%1");
+
+		state.apply_sessions(host_sessions("remote", &["beta"], &["%1"], true));
+		state.apply_sessions(sessions(&["alpha"], &["%1"]));
+
+		assert_eq!(
+			agent_panes(&state),
+			vec!["%1".to_string(), "%1".to_string()]
+		);
+
+		// The remote tmux server goes away entirely. The local agent survives.
+		state.apply_sessions(host_sessions("remote", &[], &[], false));
+		let hosts: Vec<String> = state
+			.snapshot()
+			.sessions
+			.into_iter()
+			.map(|g| g.host)
+			.collect();
+		assert_eq!(hosts, vec![String::new()]);
+	}
+
+	/// Attached hosts sort above detached ones, whether they are remote or not.
+	#[test]
+	fn reachable_hosts_come_first() {
+		let state = AppState::new();
+		state.apply_sessions(host_sessions("", &["alpha"], &["%1"], false));
+		state.apply_sessions(host_sessions("remote", &["beta"], &["%1"], true));
+
+		let groups = state.snapshot().sessions;
+		assert_eq!(groups[0].host, "remote");
+		assert!(groups[0].reachable);
+		assert_eq!(groups[1].host, "");
+		assert!(!groups[1].reachable);
+	}
+
+	/// A detached tmux server emits no focus events, so a focus left over from before
+	/// the detach would suppress every chime on that host.
+	#[test]
+	fn detaching_clears_the_focus() {
+		let state = AppState::new();
+		agent(&state, "alpha", "%1");
+		state.apply_focus(FocusEvent {
+			pane_ref: Some(pane_ref("alpha", "%1")),
+			timestamp_ms: 0,
+			blurred: false,
+		});
+		assert!(state.snapshot().focused.is_some());
+
+		state.apply_sessions(host_sessions("", &["alpha"], &["%1"], false));
+
+		assert!(state.snapshot().focused.is_none());
+	}
 }

@@ -121,6 +121,9 @@ run-shell "${HOME}/.local/share/tmux/plugins/paf/paf.tmux"
 
 The scripts resolve their own directory, so the symlink still finds `paf-client` in
 `target/release`. Put the binaries on your `PATH` or set `PAF_CLIENT` if you move them.
+The daemon looks `paf-client` up the same way: it polls it every few seconds to notice
+panes and sessions that died without anyone getting to say so, which is what tmux does
+when it closes its last session.
 
 **3. The sidebar.** Run it in a narrow pane beside tmux:
 
