@@ -859,7 +859,11 @@ mod tests {
 
 	/// Renders after `steps` presses of `j`, which is the only thing that scrolls.
 	fn draw_scrolled(height: u16, steps: usize) -> Vec<String> {
-		let mut terminal = Terminal::new(TestBackend::new(WIDTH, height)).unwrap();
+		draw_sized(WIDTH, height, steps)
+	}
+
+	fn draw_sized(width: u16, height: u16, steps: usize) -> Vec<String> {
+		let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
 		let mut ui = Ui::new(fixture());
 		ui.rebuild_rows();
 		for _ in 0..steps {
@@ -870,7 +874,7 @@ mod tests {
 			.backend()
 			.buffer()
 			.content()
-			.chunks(WIDTH as usize)
+			.chunks(width as usize)
 			.map(|row| row.iter().map(|cell| cell.symbol()).collect())
 			.collect()
 	}
@@ -959,5 +963,30 @@ mod tests {
 			Some(&'\u{2502}'),
 			"still at the top: {bottom:?}"
 		);
+	}
+
+	/// The width is not fixed: the sidebar is whatever the wezterm split gives it,
+	/// and 28 columns is a perfectly ordinary choice. Nothing may overflow the
+	/// buffer, the title still fits, and the footer still lands on the last row.
+	#[test]
+	fn renders_in_a_narrow_sidebar() {
+		for width in [28u16, 30, 35, 44] {
+			let lines = draw_sized(width, 14, 20);
+			for (row, line) in lines.iter().enumerate() {
+				// A double width cell would leave an empty symbol behind and make
+				// the row short, so this also guards the branch glyphs.
+				assert_eq!(
+					line.chars().count(),
+					width as usize,
+					"width {width}, row {row}: {line:?}"
+				);
+			}
+			assert!(lines[0].contains("PAF"), "width {width}: {:?}", lines[0]);
+			assert!(
+				lines[lines.len() - 1].contains("v0."),
+				"width {width}: {:?}",
+				lines[lines.len() - 1]
+			);
+		}
 	}
 }

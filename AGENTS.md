@@ -8,7 +8,7 @@ inside a WezTerm window, next to a tmux pane where the agents actually live.
 │  WezTerm Window                                                      │
 │  ┌──────────────┐  ┌────────────────────────────────────────────┐    │
 │  │  PAF sidebar │  │  tmux (sessions / windows / panes)         │    │
-│  │  ~35 cols    │  │                                            │    │
+│  │  ~28 cols    │  │                                            │    │
 │  │  paf-daemon  │  │   pi coding agent instances run here       │    │
 │  └──────────────┘  └────────────────────────────────────────────┘    │
 └──────────────────────────────────────────────────────────────────────┘
@@ -55,8 +55,8 @@ Two WSL specific wrinkles, both handled in `paf-daemon/src/wezterm.rs`:
 
 - The Linux `wezterm` on PATH talks to a local mux server, not to the Windows GUI. The
   daemon therefore prefers `wezterm.exe` when it is on PATH. `PAF_WEZTERM_BIN` overrides
-  this and is set from `~/.config/wezterm/wezterm.lua`, which already branches on
-  `wezterm.target_triple`:
+  this and is set from the wezterm config, which branches on `wezterm.target_triple`;
+  see `examples/wezterm_paf.lua`:
 
   ```lua
   local paf_env = {}
@@ -308,17 +308,26 @@ restarting the agent.
 
 ## Sidebar window management
 
-The split itself lives in `~/.config/wezterm/wezterm.lua`, outside this repo, hooked
-into the existing `window-config-reloaded` handler:
+The split itself lives in your wezterm config, outside this repo. `examples/wezterm_paf.lua`
+is a stripped down, runnable reference containing only the paf relevant parts, hooked
+into a `window-config-reloaded` handler:
 
-- a new window gets a 35 column pane split off the left running `paf-daemon`, with the
+- a new window gets a fixed width pane split off the left running `paf-daemon`, with the
   shell on the right left focused
 - the daemon runs under a login shell that stays behind when it exits, so quitting the
   sidebar with `q` does not collapse the layout
 - `wezterm.GLOBAL` remembers the sidebar pane so a second window does not try to start a
-  second daemon, re-checked against the mux because `mux.get_pane` raises on a dead id
-- `window-resized` pins the sidebar back to 35 columns, because wezterm otherwise
+  second daemon, re-checked against the mux because `mux.get_pane` raises on a dead id.
+  It also falls back to the narrowest pane of the active tab, which mirrors the discovery
+  the daemon does from the other side and for the same reason: wezterm gives a pane no
+  way to identify itself
+- `window-resized` pins the sidebar back to its width, because wezterm otherwise
   rescales panes proportionally and the sidebar grows with the window
+
+The width is a preference, not a constant. The sidebar adapts to whatever the split gives
+it and truncates labels and branches with an ellipsis; 28 columns is comfortable unless
+your branch names are long. A test renders the whole sidebar at 28, 30, 35 and 44 columns
+to keep it that way.
 
 `pane:split` takes a plain number for `size`: values `>= 1` are a cell count. The
 `{ Cells = n }` table form belongs to the `SplitPane` key assignment, not to this API.
@@ -474,6 +483,7 @@ paf/
 ├── paf-client/
 ├── pi-paf-extension/       TypeScript pi extension (index.ts)
 ├── tmux-plugin/            paf.tmux + scripts
+├── examples/              wezterm_paf.lua, the sidebar split as a reference
 ├── assets/                 paf.svg logo, done.wav and request.wav
 └── LICENSE
 ```

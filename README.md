@@ -26,7 +26,7 @@ the right pane on a click.
 │  WezTerm Window                                                      │
 │  ┌──────────────┐  ┌────────────────────────────────────────────┐    │
 │  │  PAF sidebar │  │  tmux (sessions / windows / panes)         │    │
-│  │  ~38 cols    │  │                                            │    │
+│  │  ~28 cols    │  │                                            │    │
 │  │  paf-daemon  │  │   pi coding agent instances run here       │    │
 │  └──────────────┘  └────────────────────────────────────────────┘    │
 └──────────────────────────────────────────────────────────────────────┘
@@ -163,14 +163,34 @@ so, which is what tmux does when it closes its last session.
 How that pane gets created is up to you and your terminal. Any of these work:
 
 - split it by hand once, and leave it running
-- `wezterm cli split-pane --left --cells 38 -- paf-daemon`
+- `wezterm cli split-pane --left --cells 28 -- paf-daemon`
 - have your terminal create it on every new window
 
-paf deliberately ships **no** terminal configuration. For WezTerm, a worked
-`wezterm.lua` that splits a fixed 38 column sidebar, keeps it pinned across window
-resizes, and binds a key to focus it is written up in
-[AGENTS.md](AGENTS.md#sidebar-window-management). Copy what you need into your own
-config rather than expecting paf to install it.
+paf deliberately installs **no** terminal configuration, but it does ship a reference
+one. [`examples/wezterm_paf.lua`](examples/wezterm_paf.lua) is a stripped down module
+containing only the paf relevant parts: the environment the daemon needs to drive the
+GUI (including the WSL wrinkle), a fixed width sidebar split off every new window, the
+resize handler that pins it there, and a key to jump to it and back.
+
+```lua
+local wezterm = require("wezterm")
+local config = wezterm.config_builder()
+-- ... your own settings ...
+require("wezterm_paf").apply(config, {
+	daemon = "/home/you/software/paf/target/release/paf-daemon",
+	cols = 28,
+	shell = "/usr/bin/zsh",
+})
+return config
+```
+
+It merges into an existing config rather than replacing it, and every handler is wrapped
+in `pcall`, so a sidebar problem cannot stop the rest of your config from loading. Copy
+the pieces you want instead if you prefer.
+
+The width is a preference. The sidebar adapts to whatever it is given and truncates
+labels and branches with an ellipsis, so pick what suits your branch names; 28 to 35
+columns is comfortable.
 
 ## Keys
 
