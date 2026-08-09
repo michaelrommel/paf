@@ -294,6 +294,50 @@ chiming; they are simply below the separator until you come back.
 
 Because the target is always the same WezTerm pane, `wezterm.rs` needs no notion of hosts.
 
+### Nesting
+
+There are two ways to reach a remote tmux, and paf supports both.
+
+**Swap.** Detach the local tmux and attach the remote one in its place. Local agents
+keep running and keep chiming, they are simply below the separator until you come back.
+
+**Nest.** Keep the local tmux attached and run the ssh in one of its windows, with the
+remote tmux attached inside that pane. Both fleets stay reachable at once, and focus
+reporting passes through the nesting for free: the outer tmux forwards focus to the ssh
+pane's application, which is the inner tmux, so it fires its own `pane-focus-in`.
+
+Nesting needs a **two-hop switch**. Telling the remote server to switch is not enough,
+because it does so out of sight, behind whichever local window you are looking at. The
+local doorway pane has to be raised too.
+
+The daemon does not guess which pane that is. The local plugin declares it with a tmux
+**window** option:
+
+```bash
+tmux set-option -w @paf-host rosella
+```
+
+`paf-client sessions` reads `#{@paf-host}` as a fifth field of the `list-panes -a` call
+it already makes, and reports a `HostRoute` per doorway. tmux resolves a user option
+through the pane's scope chain, so a window without it yields an empty field rather
+than inheriting one.
+
+A window option rather than a name or an index, because renaming or moving the window
+must not break it, and because unsetting it is how the route retires:
+
+```bash
+sshpaf() {
+	tmux set-option -w @paf-host "$1"
+	ssh -R 7878:127.0.0.1:7878 "$1"
+	tmux set-option -uw @paf-host      # no longer a doorway once ssh exits
+}
+```
+
+Routes are declared by the tmux server whose panes they are, so that server's report
+replaces them wholesale and the 5 s liveness poll retires a stale one within seconds.
+A route from a host to itself is a loop and is ignored. With no route the switch falls
+back to the single hop, which is exactly what the swap layout wants.
+
 ### Reachability
 
 A host is **reachable** when any of its sessions has an attached tmux client, which is

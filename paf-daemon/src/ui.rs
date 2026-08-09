@@ -11,7 +11,7 @@ use crossterm::terminal::{
 	EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use futures::StreamExt;
-use paf_proto::v1::{Agent, AgentState, Command, PaneRef, SwitchTo, command};
+use paf_proto::v1::{Agent, AgentState, PaneRef};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
@@ -288,18 +288,9 @@ impl Ui {
 
 	fn activate(&self, pane_ref: PaneRef) {
 		tracing::debug!(host = %pane_ref.host, session = %pane_ref.session, pane = %pane_ref.pane, "switch requested");
-		// Only the plugin on that host can act on this. Broadcasting would make the
-		// other tmux server switch to whatever it thinks the session name means.
-		self.state.send_to_server(
-			&pane_ref.host.clone(),
-			&pane_ref.socket.clone(),
-			Command {
-				command: Some(command::Command::SwitchTo(SwitchTo {
-					pane_ref: Some(pane_ref),
-					focus_wezterm: true,
-				})),
-			},
-		);
+		// Routing lives in the state, which knows about doorway panes and about which
+		// plugin drives which tmux server.
+		self.state.switch_to(pane_ref);
 		crate::wezterm::focus_terminal();
 	}
 
@@ -890,6 +881,7 @@ mod tests {
 			timestamp_ms: 0,
 			host: String::new(),
 			socket: SOCK.to_string(),
+			routes: Vec::new(),
 			live_panes: ["%1", "%2", "%3", "%4"]
 				.iter()
 				.map(|p| p.to_string())

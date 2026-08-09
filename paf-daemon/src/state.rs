@@ -82,6 +82,10 @@ pub struct Inner {
 	sessions: BTreeMap<SessionKey, TmuxSession>,
 	/// Last time each remote host said anything, for the TTL above.
 	hosts_seen: HashMap<String, i64>,
+	/// How to reach a host that lives inside a pane of another tmux server.
+	///
+	/// Keyed by the host reached, valued by the doorway pane. See `HostRoute`.
+	routes: HashMap<String, PaneRef>,
 	focused: Option<PaneRef>,
 	subscribers: HashMap<SubscriberId, Subscriber>,
 	next_subscriber: SubscriberId,
@@ -289,6 +293,30 @@ impl AppState {
 				}
 			}
 			inner.sessions.retain(|(h, s, _), _| !scope_matches(h, s));
+			// Routes are declared by the server whose panes they are, so that server's
+			// report replaces them wholesale. Unsetting `@paf-host` when the ssh exits
+			// therefore removes the route on the next report, within 5 seconds.
+			inner.routes.retain(|_, via| {
+				!(norm_host(&via.host) == host && (whole_host || via.socket == socket))
+			});
+			for route in list.routes {
+				let Some(mut via) = route.pane_ref else {
+					continue;
+				};
+				via.host = norm_host(&via.host);
+				let target = norm_host(&route.host);
+				// A doorway to the machine it already lives on is a loop, not a route.
+				if target != via.host {
+					tracing::debug!(
+						%target,
+						via_session = %via.session,
+						via_window = via.window,
+						via_pane = %via.pane,
+						"doorway declared"
+					);
+					inner.routes.insert(target, via);
+				}
+			}
 			let attached_anywhere = list.sessions.iter().any(|s| s.attached);
 			for session in list.sessions {
 				inner.sessions.insert(
@@ -385,6 +413,46 @@ impl AppState {
 	}
 
 	/// Register a tmux plugin and return the handle used to drop it again.
+	/// Bring an agent or a session to the front, following a route if one is needed.
+	///
+	/// In the nested layout the remote tmux lives *inside* a pane of the local one, so
+	/// telling the remote server to switch is not enough: it does so out of sight,
+	/// behind whichever local window the user is actually looking at. When a route to
+	/// the target host is known, the doorway pane is raised first.
+	///
+	/// The two hops go to different tmux servers and are independent, so nothing is
+	/// serialised; the local hop is merely sent first because that is the order the
+	/// user perceives.
+	///
+	/// Without a route this degrades to exactly the previous behaviour, which is right
+	/// for the layout where the remote replaces the local tmux rather than nesting
+	/// inside it.
+	pub fn switch_to(&self, target: PaneRef) {
+		let via = {
+			let inner = self.inner.lock().unwrap();
+			inner.routes.get(&norm_host(&target.host)).cloned()
+		};
+		if let Some(via) = via {
+			tracing::debug!(
+				host = %target.host,
+				via_session = %via.session,
+				via_pane = %via.pane,
+				"switching through a doorway pane"
+			);
+			let (host, socket) = (via.host.clone(), via.socket.clone());
+			self.send_to_server(&host, &socket, switch_command(via));
+		}
+		let (host, socket) = (target.host.clone(), target.socket.clone());
+		self.send_to_server(&host, &socket, switch_command(target));
+	}
+
+	/// The doorway pane for a host, if one has been declared.
+	#[cfg(test)]
+	pub fn route_to(&self, host: &str) -> Option<PaneRef> {
+		let inner = self.inner.lock().unwrap();
+		inner.routes.get(&norm_host(host)).cloned()
+	}
+
 	pub fn add_subscriber(
 		&self,
 		client_id: String,
@@ -454,6 +522,17 @@ fn same_pane(a: &PaneRef, b: &PaneRef) -> bool {
 	a.pane == b.pane && a.host == b.host && a.socket == b.socket
 }
 
+fn switch_command(pane_ref: PaneRef) -> Command {
+	Command {
+		command: Some(paf_proto::v1::command::Command::SwitchTo(
+			paf_proto::v1::SwitchTo {
+				pane_ref: Some(pane_ref),
+				focus_wezterm: true,
+			},
+		)),
+	}
+}
+
 impl Inner {
 	fn mark_seen(&mut self, host: &str) {
 		if !host.is_empty() {
@@ -493,6 +572,7 @@ pub fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use paf_proto::v1::HostRoute;
 
 	/// The socket every helper uses unless a test cares about a second server.
 	const SOCK: &str = "/tmp/tmux-1000/default";
@@ -566,7 +646,18 @@ mod tests {
 			host: host.to_string(),
 			socket: socket.to_string(),
 			live_panes: live.iter().map(|p| (*p).to_string()).collect(),
+			routes: Vec::new(),
 		}
+	}
+
+	/// A session report that also declares a doorway pane to `via_host`.
+	fn sessions_with_route(via_host: &str, gateway: PaneRef) -> SessionList {
+		let mut list = host_sessions("", &["remote"], &["%7"], true);
+		list.routes = vec![HostRoute {
+			host: via_host.to_string(),
+			pane_ref: Some(gateway),
+		}];
+		list
 	}
 
 	fn agent_panes(state: &AppState) -> Vec<String> {
@@ -815,5 +906,67 @@ mod tests {
 			.filter_map(|a| a.pane_ref.map(|p| p.socket))
 			.collect();
 		assert_eq!(left, vec!["/tmp/b".to_string()]);
+	}
+
+	fn switched_pane(cmd: &Command) -> PaneRef {
+		match cmd.command.as_ref().unwrap() {
+			paf_proto::v1::command::Command::SwitchTo(s) => s.pane_ref.clone().unwrap(),
+			other => panic!("expected SwitchTo, got {other:?}"),
+		}
+	}
+
+	/// The nested layout: the remote tmux runs inside a local pane. Switching to a
+	/// remote agent has to raise that pane too, or the remote switches out of sight
+	/// behind whichever local window the user is looking at.
+	#[tokio::test]
+	async fn a_remote_switch_raises_the_doorway_pane_first() {
+		let state = AppState::new();
+		let (local_tx, mut local_rx) = mpsc::channel(4);
+		let (remote_tx, mut remote_rx) = mpsc::channel(4);
+		state.add_subscriber("l".into(), String::new(), SOCK.into(), local_tx);
+		state.add_subscriber("r".into(), "rosella".into(), "/tmp/r".into(), remote_tx);
+
+		let gateway = server_pane_ref("", SOCK, "remote", "%7");
+		state.apply_sessions(sessions_with_route("rosella", gateway));
+		assert_eq!(state.route_to("rosella").map(|p| p.pane), Some("%7".into()));
+
+		state.switch_to(server_pane_ref("rosella", "/tmp/r", "pesh", "%1"));
+
+		let local = switched_pane(&local_rx.recv().await.expect("local got nothing"));
+		assert_eq!(local.pane, "%7", "local hop must name the doorway");
+		assert_eq!(local.session, "remote");
+		let remote = switched_pane(&remote_rx.recv().await.expect("remote got nothing"));
+		assert_eq!(remote.pane, "%1");
+		assert_eq!(remote.session, "pesh");
+	}
+
+	/// Without a declared doorway nothing changes: the remote is switched and the
+	/// local tmux is left alone, which is right when the remote replaced it.
+	#[tokio::test]
+	async fn no_route_means_no_local_hop() {
+		let state = AppState::new();
+		let (local_tx, mut local_rx) = mpsc::channel(4);
+		let (remote_tx, mut remote_rx) = mpsc::channel(4);
+		state.add_subscriber("l".into(), String::new(), SOCK.into(), local_tx);
+		state.add_subscriber("r".into(), "rosella".into(), "/tmp/r".into(), remote_tx);
+
+		state.switch_to(server_pane_ref("rosella", "/tmp/r", "pesh", "%1"));
+
+		assert!(remote_rx.recv().await.is_some());
+		assert!(local_rx.try_recv().is_err(), "local should not have moved");
+	}
+
+	/// Unsetting @paf-host when the ssh exits must retire the route, so the sidebar
+	/// stops sending people to a doorway that no longer leads anywhere.
+	#[test]
+	fn a_report_without_routes_retires_them() {
+		let state = AppState::new();
+		let gateway = server_pane_ref("", SOCK, "remote", "%7");
+		state.apply_sessions(sessions_with_route("rosella", gateway));
+		assert!(state.route_to("rosella").is_some());
+
+		state.apply_sessions(host_sessions("", &["remote"], &["%7"], true));
+
+		assert!(state.route_to("rosella").is_none());
 	}
 }

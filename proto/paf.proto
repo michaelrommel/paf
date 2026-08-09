@@ -84,9 +84,6 @@ message TmuxSession {
 message SessionList {
 	repeated TmuxSession sessions = 1;
 	int64 timestamp_ms = 2;
-	// Host these sessions live on. A report replaces only that host's sessions and
-	// reaps only that host's agents, so one tmux server can never erase another.
-	string host = 4;
 	// The reporting tmux server's `#{socket_path}`, which narrows that further: a
 	// report speaks for one server, not for the whole machine. A leftover process
 	// whose `$TMUX` points at a server that has since died would otherwise send an
@@ -104,6 +101,33 @@ message SessionList {
 	// Only meaningful together with `sessions`: an empty list next to a non empty
 	// `sessions` means the sender does not know, and nothing is reaped.
 	repeated string live_panes = 3;
+	// Host these sessions live on. A report replaces only that host's sessions and
+	// reaps only that host's agents, so one tmux server can never erase another.
+	string host = 4;
+	// Panes on this tmux server that contain a session on another machine, usually
+	// an ssh with a nested tmux attached inside it. See HostRoute.
+	repeated HostRoute routes = 6;
+}
+
+// A pane that acts as a doorway to another machine.
+//
+// The nested layout puts the remote tmux *inside* a local pane: you ssh in a local
+// window and attach the remote tmux there. Switching to a remote agent then takes two
+// hops, because the remote tmux switching by itself happens out of sight, behind
+// whichever local window you were looking at.
+//
+// The local plugin declares its doorways rather than the daemon guessing, by reading
+// the `@paf-host` tmux **window** option:
+//
+//     tmux set-option -w @paf-host rosella
+//
+// A window option rather than a name, so renaming or moving the window cannot break
+// it, and unsetting it on ssh exit removes the route with the tunnel.
+message HostRoute {
+	// The machine reached through this pane.
+	string host = 1;
+	// Where the doorway is, on the reporting tmux server.
+	PaneRef pane_ref = 2;
 }
 
 enum ClientKind {

@@ -4,11 +4,33 @@ use std::process::Command as ProcCommand;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use paf_proto::v1::{
-	AgentState, AgentStateUpdate, ClientKind, FocusEvent, PaneRef, SessionList, SnapshotRequest,
-	SubscribeRequest, TmuxSession, command, paf_client::PafClient,
+	AgentState, AgentStateUpdate, ClientKind, FocusEvent, HostRoute, PaneRef, SessionList,
+	SnapshotRequest, SubscribeRequest, TmuxSession, command, paf_client::PafClient,
 };
 
 const DEFAULT_ADDR: &str = "127.0.0.1:7878";
+
+/// What one tmux server currently looks like.
+#[derive(Default)]
+struct TmuxReport {
+	sessions: Vec<TmuxSession>,
+	live_panes: Vec<String>,
+	socket: String,
+	routes: Vec<HostRoute>,
+}
+
+impl TmuxReport {
+	fn into_message(self) -> SessionList {
+		SessionList {
+			sessions: self.sessions,
+			timestamp_ms: now_ms(),
+			host: paf_proto::host::local().to_string(),
+			socket: self.socket,
+			live_panes: self.live_panes,
+			routes: self.routes,
+		}
+	}
+}
 
 #[derive(Parser)]
 #[command(
@@ -169,16 +191,8 @@ async fn main() -> Result<()> {
 			// Subscribing means the daemon is up, and it may be up because it just
 			// restarted with no idea which sessions exist. Seed it immediately
 			// rather than leaving the sidebar wrong until the next hook or timer.
-			if let Ok((sessions, live_panes, socket)) = list_sessions() {
-				let _ = client
-					.report_sessions(SessionList {
-						sessions,
-						timestamp_ms: now_ms(),
-						host: paf_proto::host::local().to_string(),
-						socket,
-						live_panes,
-					})
-					.await;
+			if let Ok(report) = list_sessions() {
+				let _ = client.report_sessions(report.into_message()).await;
 			}
 
 			while let Some(message) = stream.message().await? {
@@ -205,15 +219,8 @@ async fn main() -> Result<()> {
 				.await?;
 		}
 		Cmd::Sessions => {
-			let (sessions, live_panes, socket) = list_sessions()?;
 			client
-				.report_sessions(SessionList {
-					sessions,
-					timestamp_ms: now_ms(),
-					host: paf_proto::host::local().to_string(),
-					socket,
-					live_panes,
-				})
+				.report_sessions(list_sessions()?.into_message())
 				.await?;
 		}
 		Cmd::Snapshot => {
@@ -294,7 +301,7 @@ fn current_socket() -> String {
 /// perfectly healthy machine. Such a process has no authority and stays quiet.
 /// Without `$TMUX` we are asking about the default socket, and emptiness there is
 /// the honest report that finally clears the sidebar.
-fn list_sessions() -> Result<(Vec<TmuxSession>, Vec<String>, String)> {
+fn list_sessions() -> Result<TmuxReport> {
 	let output = ProcCommand::new("tmux")
 		.args([
 			"list-sessions",
@@ -310,11 +317,19 @@ fn list_sessions() -> Result<(Vec<TmuxSession>, Vec<String>, String)> {
 				 on behalf of a machine that may still be running one"
 			);
 		}
-		return Ok((Vec::new(), Vec::new(), String::new()));
+		return Ok(TmuxReport::default());
 	}
 
+	// `#{@paf-host}` is the window option that declares a doorway to another machine.
+	// tmux resolves a user option through the pane's scope chain, so an unset window
+	// simply yields an empty field rather than inheriting anything.
 	let panes = ProcCommand::new("tmux")
-		.args(["list-panes", "-a", "-F", "#{session_name}\t#{pane_id}"])
+		.args([
+			"list-panes",
+			"-a",
+			"-F",
+			"#{session_name}\t#{pane_id}\t#{window_index}\t#{window_name}\t#{@paf-host}",
+		])
 		.output()
 		.context("failed to run tmux list-panes")?;
 	if !panes.status.success() {
@@ -325,15 +340,32 @@ fn list_sessions() -> Result<(Vec<TmuxSession>, Vec<String>, String)> {
 	}
 	let mut pane_counts: HashMap<String, u32> = HashMap::new();
 	let mut live_panes = Vec::new();
+	let mut routes = Vec::new();
 	for line in String::from_utf8_lossy(&panes.stdout).lines() {
-		let Some((name, pane)) = line.split_once('\t') else {
+		let parts: Vec<&str> = line.splitn(5, '\t').collect();
+		if parts.len() < 2 {
 			continue;
-		};
+		}
+		let (name, pane) = (parts[0], parts[1]);
 		if !name.is_empty() {
 			*pane_counts.entry(name.to_string()).or_default() += 1;
 		}
 		if !pane.is_empty() {
 			live_panes.push(pane.to_string());
+		}
+		let via = parts.get(4).copied().unwrap_or("").trim();
+		if !via.is_empty() && !pane.is_empty() {
+			routes.push(HostRoute {
+				host: via.to_string(),
+				pane_ref: Some(PaneRef {
+					session: name.to_string(),
+					window: parts.get(2).and_then(|w| w.parse().ok()).unwrap_or(0),
+					window_name: parts.get(3).copied().unwrap_or("").to_string(),
+					pane: pane.to_string(),
+					host: paf_proto::host::local().to_string(),
+					socket: String::new(), // filled in below, once known
+				}),
+			});
 		}
 	}
 
@@ -353,7 +385,17 @@ fn list_sessions() -> Result<(Vec<TmuxSession>, Vec<String>, String)> {
 			name,
 		});
 	}
-	Ok((sessions, live_panes, socket))
+	for route in &mut routes {
+		if let Some(pane_ref) = route.pane_ref.as_mut() {
+			pane_ref.socket = socket.clone();
+		}
+	}
+	Ok(TmuxReport {
+		sessions,
+		live_panes,
+		socket,
+		routes,
+	})
 }
 
 fn switch_to(pane_ref: &PaneRef) {
