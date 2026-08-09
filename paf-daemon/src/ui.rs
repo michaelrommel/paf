@@ -15,7 +15,7 @@ use paf_proto::v1::{Agent, AgentState, Command, PaneRef, SwitchTo, command};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
-use ratatui::style::{Style, Stylize};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState};
