@@ -453,9 +453,10 @@ into a `window-config-reloaded` handler:
   sidebar with `q` does not collapse the layout
 - `wezterm.GLOBAL` remembers the sidebar pane so a second window does not try to start a
   second daemon, re-checked against the mux because `mux.get_pane` raises on a dead id.
-  It also falls back to the narrowest pane of the active tab, which mirrors the discovery
-  the daemon does from the other side and for the same reason: wezterm gives a pane no
-  way to identify itself
+  It also falls back to the narrowest pane of the active tab, because wezterm gives a
+  pane no way to identify itself. The daemon no longer needs that guess, since it can
+  mark its own pane title and ask which GUI can see it, but lua has no terminal to write
+  an escape sequence to, so on this side the heuristic stays
 - `window-resized` pins the sidebar back to its width, because wezterm otherwise
   rescales panes proportionally and the sidebar grows with the window
 
