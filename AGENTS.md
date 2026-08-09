@@ -74,11 +74,23 @@ Two WSL specific wrinkles, both handled in `paf-daemon/src/wezterm.rs`:
   WezTerm contributes `TERM:COLORTERM:TERM_PROGRAM:TERM_PROGRAM_VERSION` of its own and
   merges rather than replaces, so listing them again is harmless but redundant; the
   observed value ends up containing both sets.
-- WezTerm does not export `WEZTERM_PANE` into WSL, and `wezterm cli list` exposes neither
-  user vars nor a tty name, so the sidebar cannot identify its own pane. Discovery instead
-  picks the tab containing the narrowest pane (that is the sidebar) and activates the other
-  pane in that tab, regardless of split direction. With more than two panes the widest one
-  wins. Set `PAF_WEZTERM_PANE` to bypass discovery.
+- WezTerm exports neither `WEZTERM_PANE` nor `WEZTERM_UNIX_SOCKET` into WSL, and
+  `wezterm cli list` reports `tty_name` as null for WSL panes, so the sidebar cannot be
+  *told* where it is. It can however make itself **findable**: it writes a unique marker
+  into its own pane title and asks each candidate GUI whether it can see it. Only the
+  GUI that owns the pane can, which settles the socket and the pane id in one step, and
+  the title is restored to `paf` afterwards. The pane to raise is then the widest other
+  pane in the same tab, whatever the split direction.
+
+  This matters as soon as a second wezterm runs. Every GUI numbers its panes from zero
+  and has its own narrow sidebar pane, so "the newest live socket" and "the narrowest
+  pane" are both ambiguous, and the sidebar would raise a pane in a window you are not
+  looking at. Verified against three live GUIs at once.
+
+  The marker carries the pid. A second daemon normally cannot exist, since the first
+  holds the TCP port and the bind happens before the UI starts, but `PAF_ADDR` makes it
+  possible. Set `PAF_WEZTERM_PANE` to bypass all of it; the narrowest-pane heuristic
+  remains as a fallback for when the marker cannot be seen.
 
 The discovered id is cached and invalidated whenever activation fails, so layout changes
 heal on the next click.
