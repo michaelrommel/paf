@@ -427,7 +427,7 @@ Gruvbox dark, hard contrast.
    ○ 1 dotfiles
         main
 
- v0.3.0 · 8db63e1                 <- pinned to the last row
+ v0.3.1 · 8db63e1                 <- pinned to the last row
 ```
 
 - The heading is three rows: the title centred, the agent count centred below it,
@@ -497,7 +497,7 @@ the whole repository anyway and only needs to be told where to look.
 | Tool | Root file | Command |
 |------|-----------|---------|
 | cargo | `Cargo.toml` | `cargo install --git https://github.com/michaelrommel/paf paf-daemon paf-client` |
-| pi | `package.json` | `pi install git:github.com/michaelrommel/paf@v0.3.0` |
+| pi | `package.json` | `pi install git:github.com/michaelrommel/paf@v0.3.1` |
 | tpm | `paf.tmux` | `set -g @plugin 'michaelrommel/paf'` |
 
 The `pi` manifest points at `pi-paf-extension/index.ts`, and `workspaces` is what makes
@@ -515,7 +515,7 @@ reports it missing. Install it locally with `npm install --no-save
 |----------|-------|
 | developing | `"extensions": ["/path/to/paf"]` in `settings.json`, see Install below |
 | a clone | `pi install /path/to/paf` |
-| a stranger | `pi install git:github.com/michaelrommel/paf@v0.3.0` |
+| a stranger | `pi install git:github.com/michaelrommel/paf@v0.3.1` |
 
 All three end up loading the same real path, which is what makes the hoisted
 `node_modules` at the repository root resolvable.

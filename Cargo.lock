@@ -1156,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "paf-client"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1171,7 +1171,7 @@ dependencies = [
 
 [[package]]
 name = "paf-daemon"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -1190,7 +1190,7 @@ dependencies = [
 
 [[package]]
 name = "paf-proto"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "prost",
  "tonic",
