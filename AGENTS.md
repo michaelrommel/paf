@@ -426,7 +426,10 @@ needs to know about focus.
 
 ## Focus model
 
-The daemon tracks at most one focused pane, fed entirely by the tmux plugin.
+The daemon tracks **one focused pane per tmux server**, fed entirely by the tmux
+plugin. Not one for the whole fleet: in the nested layout two panes are genuinely
+focused at once, and which of them you are looking at is derived rather than raced
+over. See "Frontmost" below.
 
 | tmux hook              | reports                        |
 |------------------------|--------------------------------|
@@ -466,6 +469,36 @@ coordinates every few seconds. tmux is authoritative, so any focus or blur event
 overwrites the stored `PaneRef` for that pane. Without this, renaming a session
 leaves the agent stranded in a group under its old name, and the block highlight
 never matches because the focused session no longer equals the agent's session.
+
+### Frontmost
+
+Several tmux servers can report a focused pane at the same time, and in the nested
+layout that is the truth rather than a race: the outer tmux focuses the pane holding
+the ssh, and forwards focus reporting *into* it, so the tmux running inside focuses one
+of its own panes too. Both statements are correct. The innermost one is where you are.
+
+`Inner::frontmost` follows the chain outward from this machine: take the pane focused
+on a local tmux server, and while that pane is a declared doorway, step into whatever
+the host behind it has focused. A cyclic `@paf-host` cannot spin it, since the walk is
+capped.
+
+With no local tmux focused there is nothing to start from. That is the swap layout,
+where the local server is detached and only the remote reports, so a single claimant is
+taken at face value and anything else is a guess not worth making.
+
+Three things read the result, and all three were wrong before:
+
+- the block highlight, which used to flicker between the doorway session and the pane
+  inside it depending on which event arrived last
+- `DONE -> IDLE`, which is now recomputed after every focus event rather than keyed off
+  the event itself, because stepping into a doorway makes the pane nested inside it
+  frontmost without that inner server reporting anything new
+- chime suppression, so an agent that finishes behind a doorway you are not looking
+  through stays unread and still chimes
+
+A blur clears only its own server's entry, and only when it names the pane that server
+still believes is focused. Two servers firing focus-out and focus-in in an unspecified
+order can no longer clobber each other.
 
 ## Architecture decision: daemon == sidebar process
 

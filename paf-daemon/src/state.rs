@@ -86,7 +86,13 @@ pub struct Inner {
 	///
 	/// Keyed by the host reached, valued by the doorway pane. See `HostRoute`.
 	routes: HashMap<String, PaneRef>,
-	focused: Option<PaneRef>,
+	/// The focused pane of each tmux server, not one focus for the whole fleet.
+	///
+	/// Every server reports focus for its own panes, and in the nested layout two of
+	/// them are focused at once: the local doorway pane, and the pane inside it. One
+	/// slot made those two race, so the highlight flickered between them. See
+	/// `Inner::frontmost` for which of them the user is actually looking at.
+	focused: HashMap<ServerKey, PaneRef>,
 	subscribers: HashMap<SubscriberId, Subscriber>,
 	next_subscriber: SubscriberId,
 }
@@ -129,11 +135,11 @@ impl AppState {
 			if update.state == AgentState::Gone as i32 {
 				inner.agents.remove(&key);
 			} else {
-				// An update for the pane that is currently focused is seen immediately.
-				let focused_here = inner
-					.focused
-					.as_ref()
-					.is_some_and(|f| same_pane(f, &pane_ref));
+				// An update for the pane the user is actually looking at is seen
+				// immediately. Only the frontmost pane counts: a remote agent whose
+				// pane is focused inside an ssh session you are not currently looking
+				// at is not being watched, and must still chime.
+				let focused_here = inner.frontmost().is_some_and(|f| same_pane(&f, &pane_ref));
 				let known = inner.agents.contains_key(&key);
 				let entry = inner.agents.entry(key).or_insert_with(|| Agent {
 					pane_ref: Some(pane_ref.clone()),
@@ -203,10 +209,10 @@ impl AppState {
 	/// focus event is the freshest information available after a session or window
 	/// rename.
 	///
-	/// A blur clears the focus, but only when it refers to the pane we still believe
-	/// is focused. tmux emits focus-out for the old pane and focus-in for the new one
-	/// without ordering guarantees, so an out-of-order blur must not wipe a focus that
-	/// has already moved on.
+	/// A blur clears the focus of its own server, and only when it refers to the pane
+	/// that server still believes is focused. tmux emits focus-out for the old pane
+	/// and focus-in for the new one without ordering guarantees, so an out-of-order
+	/// blur must not wipe a focus that has already moved on.
 	pub fn apply_focus(&self, event: FocusEvent) {
 		let Some(mut pane_ref) = event.pane_ref else {
 			return;
@@ -215,6 +221,7 @@ impl AppState {
 		{
 			let mut inner = self.inner.lock().unwrap();
 			inner.mark_seen(&pane_ref.host);
+			let server = (pane_ref.host.clone(), pane_ref.socket.clone());
 			let key = (
 				pane_ref.host.clone(),
 				pane_ref.socket.clone(),
@@ -222,20 +229,28 @@ impl AppState {
 			);
 			if let Some(agent) = inner.agents.get_mut(&key) {
 				agent.pane_ref = Some(pane_ref.clone());
-				if !event.blurred && agent.state == AgentState::Done as i32 {
-					agent.state = AgentState::Idle as i32;
-				}
 			}
 			if event.blurred {
 				if inner
 					.focused
-					.as_ref()
+					.get(&server)
 					.is_some_and(|f| same_pane(f, &pane_ref))
 				{
-					inner.focused = None;
+					inner.focused.remove(&server);
 				}
 			} else {
-				inner.focused = Some(pane_ref);
+				inner.focused.insert(server, pane_ref);
+			}
+			// Whatever ended up in front has been seen. Recomputed rather than keyed
+			// off this event, because entering a doorway pane makes the pane nested
+			// inside it frontmost without that inner server reporting anything new.
+			if let Some(front) = inner.frontmost() {
+				let key = (front.host.clone(), front.socket.clone(), front.pane.clone());
+				if let Some(agent) = inner.agents.get_mut(&key)
+					&& agent.state == AgentState::Done as i32
+				{
+					agent.state = AgentState::Idle as i32;
+				}
 			}
 		}
 		self.touch();
@@ -286,11 +301,9 @@ impl AppState {
 					.retain(|(h, s, pane), _| !scope_matches(h, s) || live.contains(pane.as_str()));
 				// A focus on a pane that no longer exists would keep highlighting a
 				// row that is not there and keep suppressing chimes for its session.
-				if inner.focused.as_ref().is_some_and(|f| {
-					scope_matches(&f.host, &f.socket) && !live.contains(f.pane.as_str())
-				}) {
-					inner.focused = None;
-				}
+				inner.focused.retain(|_, f| {
+					!scope_matches(&f.host, &f.socket) || live.contains(f.pane.as_str())
+				});
 			}
 			inner.sessions.retain(|(h, s, _), _| !scope_matches(h, s));
 			// Routes are declared by the server whose panes they are, so that server's
@@ -329,13 +342,10 @@ impl AppState {
 			// suppressing the chime for every agent on that host. Detaching is the
 			// normal way into the remote workflow, where the local tmux keeps running
 			// with agents in it, so this is not an edge case.
-			if inner
-				.focused
-				.as_ref()
-				.is_some_and(|f| scope_matches(&f.host, &f.socket))
-				&& !attached_anywhere
-			{
-				inner.focused = None;
+			if !attached_anywhere {
+				inner
+					.focused
+					.retain(|_, f| !scope_matches(&f.host, &f.socket));
 			}
 		}
 		self.touch();
@@ -408,7 +418,7 @@ impl AppState {
 
 		Snapshot {
 			sessions,
-			focused: inner.focused.clone(),
+			focused: inner.frontmost(),
 		}
 	}
 
@@ -533,7 +543,60 @@ fn switch_command(pane_ref: PaneRef) -> Command {
 	}
 }
 
+/// How deep the doorway chain is followed before giving up, so that a cyclic
+/// `@paf-host` declaration cannot spin.
+const MAX_NESTING: usize = 4;
+
 impl Inner {
+	/// The pane the user is actually looking at.
+	///
+	/// Several tmux servers can report a focused pane at once, and in the nested
+	/// layout that is the normal case rather than a race: the outer tmux focuses the
+	/// pane holding the ssh, and forwards focus reporting into it, so the tmux running
+	/// inside focuses one of its own panes too. Both are true. The innermost is the
+	/// one in front.
+	///
+	/// So the chain is followed from this machine outward: take the pane focused on a
+	/// local tmux server, and while that pane is a declared doorway to another host,
+	/// step into whatever that host has focused.
+	///
+	/// With no local tmux focused at all, there is nothing to start from. That is the
+	/// swap layout, where the local server is detached and only the remote reports, so
+	/// a single claimant is unambiguous and anything else is a guess not worth making.
+	fn frontmost(&self) -> Option<PaneRef> {
+		let local = self
+			.focused
+			.iter()
+			.find(|((host, _), _)| host.is_empty())
+			.map(|(_, pane)| pane.clone());
+		let Some(mut current) = local else {
+			return match self.focused.len() {
+				1 => self.focused.values().next().cloned(),
+				_ => None,
+			};
+		};
+		for _ in 0..MAX_NESTING {
+			let Some(target) = self
+				.routes
+				.iter()
+				.find(|(_, via)| same_pane(via, &current))
+				.map(|(host, _)| host.clone())
+			else {
+				break;
+			};
+			let Some(inside) = self
+				.focused
+				.iter()
+				.find(|((host, _), _)| *host == target)
+				.map(|(_, pane)| pane.clone())
+			else {
+				break;
+			};
+			current = inside;
+		}
+		Some(current)
+	}
+
 	fn mark_seen(&mut self, host: &str) {
 		if !host.is_empty() {
 			self.hosts_seen.insert(host.to_string(), now_ms());
@@ -555,9 +618,7 @@ impl Inner {
 			self.hosts_seen.remove(&host);
 			self.agents.retain(|(h, _, _), _| *h != host);
 			self.sessions.retain(|(h, _, _), _| *h != host);
-			if self.focused.as_ref().is_some_and(|f| f.host == host) {
-				self.focused = None;
-			}
+			self.focused.retain(|(h, _), _| *h != host);
 		}
 	}
 }
@@ -968,5 +1029,150 @@ mod tests {
 		state.apply_sessions(host_sessions("", &["remote"], &["%7"], true));
 
 		assert!(state.route_to("rosella").is_none());
+	}
+
+	fn focus(state: &AppState, pane_ref: PaneRef) {
+		state.apply_focus(FocusEvent {
+			pane_ref: Some(pane_ref),
+			timestamp_ms: 0,
+			blurred: false,
+		});
+	}
+
+	fn blur(state: &AppState, pane_ref: PaneRef) {
+		state.apply_focus(FocusEvent {
+			pane_ref: Some(pane_ref),
+			timestamp_ms: 0,
+			blurred: true,
+		});
+	}
+
+	/// A local tmux with an ssh in %7 and a remote tmux attached inside it. Both
+	/// servers report a focused pane, which is the truth, not a race.
+	fn nested() -> (AppState, PaneRef, PaneRef, PaneRef) {
+		let state = AppState::new();
+		let doorway = server_pane_ref("", SOCK, "remote", "%7");
+		let plain = server_pane_ref("", SOCK, "paf", "%2");
+		let inside = server_pane_ref("rosella", "/tmp/r", "pesh", "%1");
+		state.apply_sessions(sessions_with_route("rosella", doorway.clone()));
+		(state, doorway, plain, inside)
+	}
+
+	/// Looking at the ssh pane means looking at whatever is inside it.
+	#[test]
+	fn focus_follows_the_nesting_inward() {
+		let (state, doorway, _plain, inside) = nested();
+		focus(&state, inside.clone());
+		focus(&state, doorway);
+
+		let front = state.snapshot().focused.expect("nothing in front");
+		assert!(
+			same_pane(&front, &inside),
+			"expected the nested pane, got {front:?}"
+		);
+	}
+
+	/// And looking at an ordinary local window means you are not looking at the
+	/// remote, even though its tmux still reports a focused pane of its own. One slot
+	/// made these two race, which is what the highlight flickering was.
+	#[test]
+	fn a_plain_local_window_is_not_the_remote() {
+		// tmux gives no ordering guarantee between the two servers' events, and with
+		// one slot the last to arrive won. That is what the flickering was, so the
+		// answer has to be the same whichever order they turn up in.
+		for remote_last in [false, true] {
+			let (state, _doorway, plain, inside) = nested();
+			if remote_last {
+				focus(&state, plain.clone());
+				focus(&state, inside.clone());
+			} else {
+				focus(&state, inside.clone());
+				focus(&state, plain.clone());
+			}
+
+			let front = state.snapshot().focused.expect("nothing in front");
+			assert!(
+				same_pane(&front, &plain),
+				"remote_last={remote_last}: expected the local pane, got {front:?}"
+			);
+		}
+	}
+
+	/// A blur from one server must not clear another's focus. Both fire when moving
+	/// between local windows, in no guaranteed order.
+	#[test]
+	fn a_blur_only_clears_its_own_server() {
+		let (state, doorway, _plain, inside) = nested();
+		focus(&state, inside.clone());
+		focus(&state, doorway.clone());
+		blur(&state, doorway);
+
+		// The remote is still focused inside its own tmux, and is now the only
+		// claimant, so it is what the user was last seen looking at.
+		let front = state
+			.snapshot()
+			.focused
+			.expect("the remote focus was collateral damage");
+		assert!(same_pane(&front, &inside), "got {front:?}");
+	}
+
+	/// An agent finishing behind a doorway you are not looking through has not been
+	/// seen, so it must stay DONE and be allowed to chime.
+	#[test]
+	fn a_remote_agent_is_not_seen_from_a_local_window() {
+		for remote_last in [false, true] {
+			let (state, _doorway, plain, inside) = nested();
+			server_agent(&state, "rosella", "/tmp/r", "pesh", "%1");
+			if remote_last {
+				focus(&state, plain.clone());
+				focus(&state, inside.clone());
+			} else {
+				focus(&state, inside.clone());
+				focus(&state, plain.clone());
+			}
+
+			state.apply_agent_update(AgentStateUpdate {
+				pane_ref: Some(server_pane_ref("rosella", "/tmp/r", "pesh", "%1")),
+				state: AgentState::Done as i32,
+				..Default::default()
+			});
+
+			let done = state
+				.snapshot()
+				.sessions
+				.into_iter()
+				.flat_map(|g| g.agents)
+				.any(|a| a.state == AgentState::Done as i32);
+			assert!(
+				done,
+				"remote_last={remote_last}: an agent behind a closed doorway must stay unread"
+			);
+		}
+	}
+
+	/// Stepping into the doorway marks it seen, even though the inner tmux reported
+	/// nothing new: its pane was focused all along.
+	#[test]
+	fn stepping_through_the_doorway_marks_it_seen() {
+		let (state, doorway, plain, inside) = nested();
+		server_agent(&state, "rosella", "/tmp/r", "pesh", "%1");
+		focus(&state, inside);
+		focus(&state, plain);
+		state.apply_agent_update(AgentStateUpdate {
+			pane_ref: Some(server_pane_ref("rosella", "/tmp/r", "pesh", "%1")),
+			state: AgentState::Done as i32,
+			..Default::default()
+		});
+
+		focus(&state, doorway);
+
+		let states: Vec<i32> = state
+			.snapshot()
+			.sessions
+			.into_iter()
+			.flat_map(|g| g.agents)
+			.map(|a| a.state)
+			.collect();
+		assert_eq!(states, vec![AgentState::Idle as i32], "{states:?}");
 	}
 }
