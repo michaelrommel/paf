@@ -161,6 +161,7 @@ async fn main() -> Result<()> {
 					client_id,
 					kind: ClientKind::Tmux as i32,
 					host: paf_proto::host::local().to_string(),
+					socket: current_socket(),
 				})
 				.await?
 				.into_inner();
@@ -168,12 +169,13 @@ async fn main() -> Result<()> {
 			// Subscribing means the daemon is up, and it may be up because it just
 			// restarted with no idea which sessions exist. Seed it immediately
 			// rather than leaving the sidebar wrong until the next hook or timer.
-			if let Ok((sessions, live_panes)) = list_sessions() {
+			if let Ok((sessions, live_panes, socket)) = list_sessions() {
 				let _ = client
 					.report_sessions(SessionList {
 						sessions,
 						timestamp_ms: now_ms(),
 						host: paf_proto::host::local().to_string(),
+						socket,
 						live_panes,
 					})
 					.await;
@@ -193,6 +195,7 @@ async fn main() -> Result<()> {
 					pane_ref: Some(PaneRef {
 						pane,
 						host: paf_proto::host::local().to_string(),
+						socket: current_socket(),
 						..Default::default()
 					}),
 					state: AgentState::Gone as i32,
@@ -202,12 +205,13 @@ async fn main() -> Result<()> {
 				.await?;
 		}
 		Cmd::Sessions => {
-			let (sessions, live_panes) = list_sessions()?;
+			let (sessions, live_panes, socket) = list_sessions()?;
 			client
 				.report_sessions(SessionList {
 					sessions,
 					timestamp_ms: now_ms(),
 					host: paf_proto::host::local().to_string(),
+					socket,
 					live_panes,
 				})
 				.await?;
@@ -223,7 +227,7 @@ async fn main() -> Result<()> {
 /// Ask tmux for the full coordinates of a pane. Without an explicit pane id this
 /// resolves the currently active pane of the attached client.
 fn resolve_pane(pane: Option<&str>) -> Result<PaneRef> {
-	let format = "#{session_name}\t#{window_index}\t#{window_name}\t#{pane_id}";
+	let format = "#{session_name}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{socket_path}";
 	let mut cmd = ProcCommand::new("tmux");
 	cmd.arg("display-message").arg("-p");
 	if let Some(pane) = pane {
@@ -240,7 +244,7 @@ fn resolve_pane(pane: Option<&str>) -> Result<PaneRef> {
 	}
 	let line = String::from_utf8(output.stdout)?;
 	let parts: Vec<&str> = line.trim_end().split('\t').collect();
-	if parts.len() != 4 {
+	if parts.len() != 5 {
 		anyhow::bail!("unexpected tmux output: {line:?}");
 	}
 	Ok(PaneRef {
@@ -251,11 +255,28 @@ fn resolve_pane(pane: Option<&str>) -> Result<PaneRef> {
 		// Which machine this tmux server runs on. The daemon may be reached through
 		// an ssh reverse tunnel, in which case it is a different one.
 		host: paf_proto::host::local().to_string(),
+		// And which tmux server on it, since pane ids restart at %0 per server.
+		socket: parts[4].to_string(),
 	})
 }
 
+/// The socket path of the tmux server this process talks to.
+///
+/// Used where there is no pane to ask about, for example when reporting a pane that
+/// has already gone away.
+fn current_socket() -> String {
+	ProcCommand::new("tmux")
+		.args(["display-message", "-p", "#{socket_path}"])
+		.output()
+		.ok()
+		.filter(|out| out.status.success())
+		.and_then(|out| String::from_utf8(out.stdout).ok())
+		.map(|s| s.trim_end().to_string())
+		.unwrap_or_default()
+}
+
 /// Enumerate every tmux session with its window and pane counts, plus every live
-/// pane id.
+/// pane id and the socket path of the server they belong to.
 ///
 /// Two calls: tmux reports `session_windows` directly but has no per-session pane
 /// count, so the panes are listed across all sessions and tallied. The same listing
@@ -264,20 +285,32 @@ fn resolve_pane(pane: Option<&str>) -> Result<PaneRef> {
 /// The pane listing is required rather than best effort. A session list carrying no
 /// panes tells the daemon that every agent has died, so failing to produce one must
 /// abort the report instead of sending a half truth.
-fn list_sessions() -> Result<(Vec<TmuxSession>, Vec<String>)> {
+///
+/// An empty answer is the most destructive thing this can say, so it is only allowed
+/// when it is trustworthy. `tmux list-sessions` failing means "no server on the
+/// socket I am talking to", and which socket that is depends on `$TMUX`. A process
+/// left over from a tmux server that has since exited still carries that server's
+/// `$TMUX`, and reporting emptiness on its behalf used to erase every session on a
+/// perfectly healthy machine. Such a process has no authority and stays quiet.
+/// Without `$TMUX` we are asking about the default socket, and emptiness there is
+/// the honest report that finally clears the sidebar.
+fn list_sessions() -> Result<(Vec<TmuxSession>, Vec<String>, String)> {
 	let output = ProcCommand::new("tmux")
 		.args([
 			"list-sessions",
 			"-F",
-			"#{session_name}\t#{session_windows}\t#{session_attached}",
+			"#{session_name}\t#{session_windows}\t#{session_attached}\t#{socket_path}",
 		])
 		.output()
 		.context("failed to run tmux list-sessions")?;
 	if !output.status.success() {
-		// No server running means no sessions and no panes, which is not an error.
-		// It is in fact the report that empties the sidebar after the last session
-		// closed and took the tmux server down with it.
-		return Ok((Vec::new(), Vec::new()));
+		if std::env::var_os("TMUX").is_some() {
+			anyhow::bail!(
+				"the tmux server named by $TMUX is gone, refusing to report emptiness \
+				 on behalf of a machine that may still be running one"
+			);
+		}
+		return Ok((Vec::new(), Vec::new(), String::new()));
 	}
 
 	let panes = ProcCommand::new("tmux")
@@ -305,12 +338,14 @@ fn list_sessions() -> Result<(Vec<TmuxSession>, Vec<String>)> {
 	}
 
 	let mut sessions = Vec::new();
+	let mut socket = String::new();
 	for line in String::from_utf8_lossy(&output.stdout).lines() {
 		let parts: Vec<&str> = line.split('\t').collect();
-		if parts.len() != 3 {
+		if parts.len() != 4 {
 			continue;
 		}
 		let name = parts[0].to_string();
+		socket = parts[3].to_string();
 		sessions.push(TmuxSession {
 			windows: parts[1].parse().unwrap_or(0),
 			panes: pane_counts.get(&name).copied().unwrap_or(0),
@@ -318,7 +353,7 @@ fn list_sessions() -> Result<(Vec<TmuxSession>, Vec<String>)> {
 			name,
 		});
 	}
-	Ok((sessions, live_panes))
+	Ok((sessions, live_panes, socket))
 }
 
 fn switch_to(pane_ref: &PaneRef) {

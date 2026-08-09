@@ -153,6 +153,35 @@ restarted daemon showed zero counts and dropped agent-less sessions until the 30
 A session row is selectable and activating it sends a `SwitchTo` with an empty pane,
 which `paf-client` treats as "switch to the session and leave the window and pane alone".
 
+## A report speaks for one server
+
+`ReportSessions` is the most destructive message in the protocol: an empty list means
+"everything here died". It therefore has to be clear about what "here" is.
+
+The unit is a **tmux server**, not a machine. `SessionList` carries the reporter's
+`#{socket_path}` alongside its host, and `apply_sessions` replaces sessions and reaps
+agents only within that `(host, socket)`. One machine can run several tmux servers and
+they know nothing about each other.
+
+Two rules make an empty report trustworthy:
+
+- **`paf-client` will not report emptiness on behalf of a server it cannot see.**
+  `tmux list-sessions` failing means "no server on the socket I am talking to", and
+  which socket that is comes from `$TMUX`. A process left over from a tmux server that
+  has since exited still carries that server's `$TMUX`, so it stays quiet rather than
+  speaking for the machine. Without `$TMUX` it is asking about the default socket, and
+  emptiness there is honest.
+- **An empty socket next to an empty session list clears the whole host.** That is the
+  shape `paf-client` sends only when it found no tmux server at all, and it is what
+  finally empties the sidebar after the last session closes.
+
+This is not hypothetical. A scratch server started for an unrelated experiment sourced
+`tmux.conf`, which started a real `listen.sh`; killing the server left that script
+running with a `$TMUX` pointing at a socket with nothing behind it. Its 30 s timer then
+wiped every local session from the sidebar once a minute, and the 5 s liveness poll put
+them back, so the sidebar blinked on a 30 second cycle with nothing in the logs to
+explain it.
+
 ## Liveness
 
 Every report of death comes from inside tmux, and tmux cannot report its own. Measured
@@ -190,13 +219,19 @@ a group for every surviving agent, so a stale agent kept resurrecting its sessio
 
 ## Identity model
 
-tmux pane ids (`%42`) are unique per tmux server and are the **primary key** for an agent.
+tmux pane ids (`%42`) are unique per tmux **server** and are the **primary key** for an
+agent, together with the machine and the socket that server listens on.
 Session name, window index and window name travel along for display and for the
 `switch-client -t` / `select-window` / `select-pane` round trip.
 
 ```
-PaneRef { host, session, window, window_name, pane }
+PaneRef { host, socket, session, window, window_name, pane }
 ```
+
+`socket` is tmux's `#{socket_path}`. One machine can run several tmux servers
+(`tmux -L other`), each numbering its panes from `%0`, so the host alone does not
+identify a pane. It is also the scope of every session report: see "A report speaks for
+one server" below.
 
 `host` is the reporter's hostname, or `PAF_HOST` when set, shortened to the first
 label. The daemon stores its own machine as the empty string, so a purely local setup
@@ -234,12 +269,13 @@ host, is harmless: the first tunnel still serves.
 Three things follow from there being more than one tmux server:
 
 - **Keying.** `%42` restarts at `%0` on every tmux server, so agents and sessions are
-  keyed by `(host, pane)` and `(host, session)`. A `ReportSessions` replaces and reaps
-  only its own host's entries, or one machine's report would read as "every agent
-  everywhere died".
-- **Routing.** `SubscribeRequest` carries the plugin's host and a `SwitchTo` goes only to
-  matching subscribers. Broadcasting would make the remote tmux `switch-client` to a
-  session name that only exists locally and land somewhere arbitrary.
+  keyed by `(host, socket, pane)` and `(host, socket, session)`. A `ReportSessions`
+  replaces and reaps only its own server's entries, or one machine's report would read
+  as "every agent everywhere died".
+- **Routing.** `SubscribeRequest` carries the plugin's host and socket, and a `SwitchTo`
+  goes only to matching subscribers. Broadcasting would make the remote tmux
+  `switch-client` to a session name that only exists locally and land somewhere
+  arbitrary; `switch-client` cannot cross sockets either, hence both.
 - **Silence.** A dropped tunnel announces nothing, so a remote host that has said nothing
   for 90 s is dropped along with its agents. The local machine is never pruned this way:
   the liveness poll speaks for it, and a missing `paf-client` would otherwise empty the

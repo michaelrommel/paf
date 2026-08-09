@@ -16,12 +16,18 @@ use tokio::sync::{Notify, mpsc};
 /// `paf-client` would empty the whole sidebar.
 const HOST_TTL_MS: i64 = 90_000;
 
-/// Identity of an agent: a tmux pane id is unique per tmux server, and with remote
-/// hosts reporting into the same daemon there is more than one server.
-type AgentKey = (String, String);
+/// Identity of an agent.
+///
+/// A tmux pane id is unique per tmux **server**, and there can be several: one per
+/// machine reporting through an ssh tunnel, and more than one on any of them. So the
+/// key is (host, socket, pane).
+type AgentKey = (String, String, String);
 
 /// Identity of a tmux session, for the same reason.
-type SessionKey = (String, String);
+type SessionKey = (String, String, String);
+
+/// Identity of a tmux server: the machine and the socket on it.
+type ServerKey = (String, String);
 
 /// The daemon's own machine is stored as the empty host, so that a purely local
 /// setup and a client predating remote support look identical.
@@ -64,6 +70,7 @@ struct Subscriber {
 	/// For the log only, so a human can tell which plugin this is.
 	client_id: String,
 	host: String,
+	socket: String,
 	tx: mpsc::Sender<Command>,
 }
 
@@ -105,7 +112,11 @@ impl AppState {
 		if pane_ref.pane.is_empty() {
 			return;
 		}
-		let key = (pane_ref.host.clone(), pane_ref.pane.clone());
+		let key = (
+			pane_ref.host.clone(),
+			pane_ref.socket.clone(),
+			pane_ref.pane.clone(),
+		);
 
 		let mut chime = None;
 		{
@@ -200,7 +211,11 @@ impl AppState {
 		{
 			let mut inner = self.inner.lock().unwrap();
 			inner.mark_seen(&pane_ref.host);
-			let key = (pane_ref.host.clone(), pane_ref.pane.clone());
+			let key = (
+				pane_ref.host.clone(),
+				pane_ref.socket.clone(),
+				pane_ref.pane.clone(),
+			);
 			if let Some(agent) = inner.agents.get_mut(&key) {
 				agent.pane_ref = Some(pane_ref.clone());
 				if !event.blurred && agent.state == AgentState::Done as i32 {
@@ -240,8 +255,22 @@ impl AppState {
 	///
 	/// Everything here is scoped to `list.host`. Each tmux server only knows its own
 	/// panes, so a report from one host must never reap or replace another's.
+	/// Everything here is scoped to `list.host` **and** `list.socket`. Each tmux
+	/// server only knows its own panes, so a report from one must never reap or
+	/// replace another's, whether that other is on a different machine or merely on a
+	/// different socket of the same one.
+	///
+	/// The exception is the whole-machine wipe: an empty socket next to an empty
+	/// session list means the sender found no tmux server at all, and clears the host.
+	/// `paf-client` only sends that when it is speaking for the default socket, so a
+	/// process orphaned by a dead server cannot trigger it.
 	pub fn apply_sessions(&self, list: SessionList) {
 		let host = norm_host(&list.host);
+		let socket = list.socket.clone();
+		// No socket and no sessions is the honest answer of a machine with no tmux
+		// server, and is what finally empties the sidebar.
+		let whole_host = socket.is_empty() && list.sessions.is_empty();
+		let scope_matches = |h: &String, s: &String| *h == host && (whole_host || *s == socket);
 		{
 			let mut inner = self.inner.lock().unwrap();
 			inner.mark_seen(&host);
@@ -250,30 +279,34 @@ impl AppState {
 				let live: HashSet<&str> = list.live_panes.iter().map(String::as_str).collect();
 				inner
 					.agents
-					.retain(|(h, pane), _| *h != host || live.contains(pane.as_str()));
+					.retain(|(h, s, pane), _| !scope_matches(h, s) || live.contains(pane.as_str()));
 				// A focus on a pane that no longer exists would keep highlighting a
 				// row that is not there and keep suppressing chimes for its session.
-				if inner
-					.focused
-					.as_ref()
-					.is_some_and(|f| f.host == host && !live.contains(f.pane.as_str()))
-				{
+				if inner.focused.as_ref().is_some_and(|f| {
+					scope_matches(&f.host, &f.socket) && !live.contains(f.pane.as_str())
+				}) {
 					inner.focused = None;
 				}
 			}
-			inner.sessions.retain(|(h, _), _| *h != host);
+			inner.sessions.retain(|(h, s, _), _| !scope_matches(h, s));
 			let attached_anywhere = list.sessions.iter().any(|s| s.attached);
 			for session in list.sessions {
-				inner
-					.sessions
-					.insert((host.clone(), session.name.clone()), session);
+				inner.sessions.insert(
+					(host.clone(), socket.clone(), session.name.clone()),
+					session,
+				);
 			}
 			// A detached tmux server emits no focus events at all, so whatever pane was
 			// focused when the last client left would stay focused forever, silently
 			// suppressing the chime for every agent on that host. Detaching is the
 			// normal way into the remote workflow, where the local tmux keeps running
 			// with agents in it, so this is not an edge case.
-			if inner.focused.as_ref().is_some_and(|f| f.host == host) && !attached_anywhere {
+			if inner
+				.focused
+				.as_ref()
+				.is_some_and(|f| scope_matches(&f.host, &f.socket))
+				&& !attached_anywhere
+			{
 				inner.focused = None;
 			}
 		}
@@ -283,15 +316,16 @@ impl AppState {
 	pub fn snapshot(&self) -> Snapshot {
 		let mut inner = self.inner.lock().unwrap();
 		inner.prune_stale_hosts();
-		// A host is reachable when it has an attached tmux client: switching to one of
-		// its sessions can actually put it in front of the user. A host whose sessions
-		// are all detached still runs agents and still chimes, it just cannot be
-		// switched to until it is attached again.
-		let reachable: HashSet<String> = inner
+		// A tmux server is reachable when it has an attached client: switching to one
+		// of its sessions can actually put it in front of the user. A server whose
+		// sessions are all detached still runs agents and still chimes, it just cannot
+		// be switched to until it is attached again. This is per server rather than per
+		// machine, because `switch-client` cannot cross from one socket to another.
+		let reachable: HashSet<ServerKey> = inner
 			.sessions
 			.iter()
 			.filter(|(_, meta)| meta.attached)
-			.map(|((host, _), _)| host.clone())
+			.map(|((host, socket, _), _)| (host.clone(), socket.clone()))
 			.collect();
 
 		let mut groups: BTreeMap<SessionKey, Vec<Agent>> = BTreeMap::new();
@@ -308,13 +342,13 @@ impl AppState {
 				.map(|p| p.session.clone())
 				.unwrap_or_default();
 			groups
-				.entry((key.0.clone(), session))
+				.entry((key.0.clone(), key.1.clone(), session))
 				.or_default()
 				.push(agent.clone());
 		}
 		let mut sessions: Vec<SessionGroup> = groups
 			.into_iter()
-			.map(|((host, session), mut agents)| {
+			.map(|((host, socket, session), mut agents)| {
 				agents.sort_by_key(|a| {
 					let p = a.pane_ref.as_ref();
 					(
@@ -322,11 +356,14 @@ impl AppState {
 						p.map(|p| p.pane.clone()).unwrap_or_default(),
 					)
 				});
-				let meta = inner.sessions.get(&(host.clone(), session.clone()));
+				let meta = inner
+					.sessions
+					.get(&(host.clone(), socket.clone(), session.clone()));
 				SessionGroup {
 					session,
-					reachable: reachable.contains(&host),
+					reachable: reachable.contains(&(host.clone(), socket.clone())),
 					host,
+					socket,
 					agents,
 					windows: meta.map(|m| m.windows).unwrap_or(0),
 					panes: meta.map(|m| m.panes).unwrap_or(0),
@@ -334,11 +371,11 @@ impl AppState {
 				}
 			})
 			.collect();
-		// Reachable hosts first, so the machine the user is actually sitting in front
+		// Reachable servers first, so the machine the user is actually sitting in front
 		// of is at the top. Sorting on attachment rather than on "is it remote" means
 		// the order follows the user: detaching the remote and coming home flips it
 		// back without anything being configured. The map iteration already ordered
-		// by (host, session), and the sort is stable, so hosts stay contiguous.
+		// by (host, socket, session), and the sort is stable, so hosts stay contiguous.
 		sessions.sort_by_key(|group| !group.reachable);
 
 		Snapshot {
@@ -352,18 +389,20 @@ impl AppState {
 		&self,
 		client_id: String,
 		host: String,
+		socket: String,
 		tx: mpsc::Sender<Command>,
 	) -> SubscriberId {
 		let mut inner = self.inner.lock().unwrap();
 		let id = inner.next_subscriber;
 		inner.next_subscriber += 1;
 		let host = norm_host(&host);
-		tracing::info!(%client_id, %host, "subscriber joined");
+		tracing::info!(%client_id, %host, %socket, "subscriber joined");
 		inner.subscribers.insert(
 			id,
 			Subscriber {
 				client_id,
 				host,
+				socket,
 				tx,
 			},
 		);
@@ -377,24 +416,28 @@ impl AppState {
 		}
 	}
 
-	/// Push a command to the tmux plugin instances running on one host.
+	/// Push a command to the tmux plugin instances driving one tmux server.
 	///
 	/// Every subscriber used to get every command, which was harmless with a single
 	/// tmux server and wrong with two: the remote plugin would try to `switch-client`
 	/// to a session that only exists locally, and land on whatever tmux picked
-	/// instead.
-	pub fn send_to_host(&self, host: &str, command: Command) {
+	/// instead. The socket narrows it the rest of the way, since `switch-client`
+	/// cannot cross sockets either.
+	///
+	/// An empty target socket matches every server on the host, which is what a
+	/// pre-socket client sends.
+	pub fn send_to_server(&self, host: &str, socket: &str, command: Command) {
 		let host = norm_host(host);
 		let senders: Vec<_> = {
 			let inner = self.inner.lock().unwrap();
 			inner
 				.subscribers
 				.values()
-				.filter(|s| s.host == host)
+				.filter(|s| s.host == host && (socket.is_empty() || s.socket == socket))
 				.map(|s| s.tx.clone())
 				.collect()
 		};
-		tracing::debug!(%host, subscribers = senders.len(), "send");
+		tracing::debug!(%host, %socket, subscribers = senders.len(), "send");
 		for tx in senders {
 			let command = command.clone();
 			tokio::spawn(async move {
@@ -408,7 +451,7 @@ impl AppState {
 /// pane ids restart at `%0` on every server, so `%1` locally and `%1` on the remote
 /// are different panes that happen to share a name.
 fn same_pane(a: &PaneRef, b: &PaneRef) -> bool {
-	a.pane == b.pane && a.host == b.host
+	a.pane == b.pane && a.host == b.host && a.socket == b.socket
 }
 
 impl Inner {
@@ -431,8 +474,8 @@ impl Inner {
 		for host in stale {
 			tracing::info!(%host, "host went silent, dropping its agents");
 			self.hosts_seen.remove(&host);
-			self.agents.retain(|(h, _), _| *h != host);
-			self.sessions.retain(|(h, _), _| *h != host);
+			self.agents.retain(|(h, _, _), _| *h != host);
+			self.sessions.retain(|(h, _, _), _| *h != host);
 			if self.focused.as_ref().is_some_and(|f| f.host == host) {
 				self.focused = None;
 			}
@@ -451,17 +494,25 @@ pub fn now_ms() -> i64 {
 mod tests {
 	use super::*;
 
+	/// The socket every helper uses unless a test cares about a second server.
+	const SOCK: &str = "/tmp/tmux-1000/default";
+
 	fn pane_ref(session: &str, pane: &str) -> PaneRef {
 		host_pane_ref("", session, pane)
 	}
 
 	fn host_pane_ref(host: &str, session: &str, pane: &str) -> PaneRef {
+		server_pane_ref(host, SOCK, session, pane)
+	}
+
+	fn server_pane_ref(host: &str, socket: &str, session: &str, pane: &str) -> PaneRef {
 		PaneRef {
 			session: session.to_string(),
 			window: 0,
 			window_name: "zsh".to_string(),
 			pane: pane.to_string(),
 			host: host.to_string(),
+			socket: socket.to_string(),
 		}
 	}
 
@@ -470,8 +521,12 @@ mod tests {
 	}
 
 	fn host_agent(state: &AppState, host: &str, session: &str, pane: &str) {
+		server_agent(state, host, SOCK, session, pane);
+	}
+
+	fn server_agent(state: &AppState, host: &str, socket: &str, session: &str, pane: &str) {
 		state.apply_agent_update(AgentStateUpdate {
-			pane_ref: Some(host_pane_ref(host, session, pane)),
+			pane_ref: Some(server_pane_ref(host, socket, session, pane)),
 			state: AgentState::Idle as i32,
 			label: pane.to_string(),
 			agent_kind: "pi".to_string(),
@@ -480,10 +535,23 @@ mod tests {
 	}
 
 	fn sessions(names: &[&str], live: &[&str]) -> SessionList {
-		host_sessions("", names, live, true)
+		// An empty list carries no socket: that is the shape paf-client sends when it
+		// finds no tmux server at all, and the only shape that clears a whole host.
+		let socket = if names.is_empty() { "" } else { SOCK };
+		server_sessions("", socket, names, live, true)
 	}
 
 	fn host_sessions(host: &str, names: &[&str], live: &[&str], attached: bool) -> SessionList {
+		server_sessions(host, SOCK, names, live, attached)
+	}
+
+	fn server_sessions(
+		host: &str,
+		socket: &str,
+		names: &[&str],
+		live: &[&str],
+		attached: bool,
+	) -> SessionList {
 		SessionList {
 			sessions: names
 				.iter()
@@ -496,6 +564,7 @@ mod tests {
 				.collect(),
 			timestamp_ms: 0,
 			host: host.to_string(),
+			socket: socket.to_string(),
 			live_panes: live.iter().map(|p| (*p).to_string()).collect(),
 		}
 	}
@@ -651,17 +720,27 @@ mod tests {
 		let state = AppState::new();
 		let (local_tx, mut local_rx) = mpsc::channel(4);
 		let (remote_tx, mut remote_rx) = mpsc::channel(4);
-		state.add_subscriber("tmux-1000".to_string(), String::new(), local_tx);
-		state.add_subscriber("tmux-1000".to_string(), "rosella".to_string(), remote_tx);
+		state.add_subscriber(
+			"tmux-1000".to_string(),
+			String::new(),
+			SOCK.to_string(),
+			local_tx,
+		);
+		state.add_subscriber(
+			"tmux-1000".to_string(),
+			"rosella".to_string(),
+			SOCK.to_string(),
+			remote_tx,
+		);
 
-		state.send_to_host("rosella", ping());
+		state.send_to_server("rosella", SOCK, ping());
 		assert!(remote_rx.recv().await.is_some(), "remote got nothing");
 		assert!(
 			local_rx.try_recv().is_err(),
 			"local should not have been told"
 		);
 
-		state.send_to_host("", ping());
+		state.send_to_server("", SOCK, ping());
 		assert!(local_rx.recv().await.is_some(), "local got nothing");
 		assert!(
 			remote_rx.try_recv().is_err(),
@@ -675,16 +754,66 @@ mod tests {
 		let state = AppState::new();
 		let (local_tx, local_rx) = mpsc::channel(4);
 		let (remote_tx, mut remote_rx) = mpsc::channel(4);
-		let local = state.add_subscriber("tmux-1000".to_string(), String::new(), local_tx);
-		state.add_subscriber("tmux-1000".to_string(), "rosella".to_string(), remote_tx);
+		let local = state.add_subscriber(
+			"tmux-1000".to_string(),
+			String::new(),
+			SOCK.to_string(),
+			local_tx,
+		);
+		state.add_subscriber(
+			"tmux-1000".to_string(),
+			"rosella".to_string(),
+			SOCK.to_string(),
+			remote_tx,
+		);
 
 		drop(local_rx);
 		state.remove_subscriber(local);
 
-		state.send_to_host("rosella", ping());
+		state.send_to_server("rosella", SOCK, ping());
 		assert!(
 			remote_rx.recv().await.is_some(),
 			"remote was collateral damage"
 		);
+	}
+
+	/// The bug that ate the local sidebar every 30 seconds: a process orphaned by a
+	/// dead tmux server reported an empty list for its host, and the daemon believed
+	/// it on behalf of a machine that was running a perfectly healthy other server.
+	#[test]
+	fn a_dead_server_cannot_wipe_a_live_one() {
+		const LIVE: &str = "/tmp/tmux-1000/default";
+		const DEAD: &str = "/tmp/tmux-1000/scratch";
+		let state = AppState::new();
+		server_agent(&state, "", LIVE, "paf", "%1");
+		state.apply_sessions(server_sessions("", LIVE, &["paf"], &["%1"], true));
+
+		// The orphan speaks, naming its own socket. It must be ignored entirely.
+		state.apply_sessions(server_sessions("", DEAD, &[], &[], false));
+
+		let snapshot = state.snapshot();
+		assert_eq!(snapshot.sessions.len(), 1, "{:?}", snapshot.sessions);
+		assert_eq!(snapshot.sessions[0].session, "paf");
+		assert_eq!(agent_panes(&state), vec!["%1".to_string()]);
+	}
+
+	/// Two tmux servers on one machine each have a %1, and they are different panes.
+	#[test]
+	fn pane_ids_do_not_collide_across_sockets() {
+		let state = AppState::new();
+		server_agent(&state, "", "/tmp/a", "alpha", "%1");
+		server_agent(&state, "", "/tmp/b", "beta", "%1");
+		assert_eq!(agent_panes(&state).len(), 2);
+
+		// Server a reaps its own %1 only.
+		state.apply_sessions(server_sessions("", "/tmp/a", &["alpha"], &["%9"], true));
+		let left: Vec<String> = state
+			.snapshot()
+			.sessions
+			.into_iter()
+			.flat_map(|g| g.agents)
+			.filter_map(|a| a.pane_ref.map(|p| p.socket))
+			.collect();
+		assert_eq!(left, vec!["/tmp/b".to_string()]);
 	}
 }

@@ -50,11 +50,13 @@ enum Row {
 	Session {
 		name: String,
 		host: String,
+		socket: String,
 		reachable: bool,
 	},
 	SessionMeta {
 		session: String,
 		host: String,
+		socket: String,
 		text: String,
 		reachable: bool,
 	},
@@ -77,8 +79,10 @@ impl Row {
 			Row::Agent { agent, .. } => agent
 				.pane_ref
 				.as_ref()
-				.map(|p| format!("pane:{}/{}", p.host, p.pane)),
-			Row::Session { name, host, .. } => Some(format!("session:{host}/{name}")),
+				.map(|p| format!("pane:{}/{}/{}", p.host, p.socket, p.pane)),
+			Row::Session {
+				name, host, socket, ..
+			} => Some(format!("session:{host}/{socket}/{name}")),
 			_ => None,
 		}
 	}
@@ -89,34 +93,48 @@ impl Row {
 			Row::Agent { agent, .. } | Row::Branch { agent, .. } => agent
 				.pane_ref
 				.as_ref()
-				.map(|p| format!("pane:{}/{}", p.host, p.pane)),
-			Row::Session { name, host, .. } => Some(format!("session:{host}/{name}")),
-			Row::SessionMeta { session, host, .. } => Some(format!("session:{host}/{session}")),
+				.map(|p| format!("pane:{}/{}/{}", p.host, p.socket, p.pane)),
+			Row::Session {
+				name, host, socket, ..
+			} => Some(format!("session:{host}/{socket}/{name}")),
+			Row::SessionMeta {
+				session,
+				host,
+				socket,
+				..
+			} => Some(format!("session:{host}/{socket}/{session}")),
 			Row::Host { .. } | Row::Separator | Row::Blank => None,
 		}
 	}
 
 	/// Host and pane this row belongs to, for the focused agent highlight. A pane id
 	/// alone is ambiguous once a second tmux server reports.
-	fn pane(&self) -> Option<(&str, &str)> {
+	fn pane(&self) -> Option<(&str, &str, &str)> {
 		match self {
 			Row::Agent { agent, .. } | Row::Branch { agent, .. } => agent
 				.pane_ref
 				.as_ref()
-				.map(|p| (p.host.as_str(), p.pane.as_str())),
+				.map(|p| (p.host.as_str(), p.socket.as_str(), p.pane.as_str())),
 			_ => None,
 		}
 	}
 
 	/// Host and session this row belongs to, for the focused session block highlight.
-	fn session(&self) -> Option<(&str, &str)> {
+	fn session(&self) -> Option<(&str, &str, &str)> {
 		match self {
-			Row::Session { name, host, .. } => Some((host.as_str(), name.as_str())),
-			Row::SessionMeta { session, host, .. } => Some((host.as_str(), session.as_str())),
+			Row::Session {
+				name, host, socket, ..
+			} => Some((host.as_str(), socket.as_str(), name.as_str())),
+			Row::SessionMeta {
+				session,
+				host,
+				socket,
+				..
+			} => Some((host.as_str(), socket.as_str(), session.as_str())),
 			Row::Agent { agent, .. } | Row::Branch { agent, .. } => agent
 				.pane_ref
 				.as_ref()
-				.map(|p| (p.host.as_str(), p.session.as_str())),
+				.map(|p| (p.host.as_str(), p.socket.as_str(), p.session.as_str())),
 			Row::Host { .. } | Row::Separator | Row::Blank => None,
 		}
 	}
@@ -205,11 +223,13 @@ impl Ui {
 			rows.push(Row::Session {
 				name: group.session.clone(),
 				host: group.host.clone(),
+				socket: group.socket.clone(),
 				reachable: group.reachable,
 			});
 			rows.push(Row::SessionMeta {
 				session: group.session,
 				host: group.host,
+				socket: group.socket,
 				text: counts_text(group.windows, group.panes),
 				reachable: group.reachable,
 			});
@@ -270,8 +290,9 @@ impl Ui {
 		tracing::debug!(host = %pane_ref.host, session = %pane_ref.session, pane = %pane_ref.pane, "switch requested");
 		// Only the plugin on that host can act on this. Broadcasting would make the
 		// other tmux server switch to whatever it thinks the session name means.
-		self.state.send_to_host(
+		self.state.send_to_server(
 			&pane_ref.host.clone(),
+			&pane_ref.socket.clone(),
 			Command {
 				command: Some(command::Command::SwitchTo(SwitchTo {
 					pane_ref: Some(pane_ref),
@@ -307,14 +328,23 @@ impl Ui {
 					self.activate(pane_ref);
 				}
 			}
-			Row::Session { name, host, .. } => self.activate(PaneRef {
+			Row::Session {
+				name, host, socket, ..
+			} => self.activate(PaneRef {
 				session: name.clone(),
 				host: host.clone(),
+				socket: socket.clone(),
 				..Default::default()
 			}),
-			Row::SessionMeta { session, host, .. } => self.activate(PaneRef {
+			Row::SessionMeta {
+				session,
+				host,
+				socket,
+				..
+			} => self.activate(PaneRef {
 				session: session.clone(),
 				host: host.clone(),
+				socket: socket.clone(),
 				..Default::default()
 			}),
 			Row::Host { .. } | Row::Separator | Row::Blank => {}
@@ -507,10 +537,20 @@ impl Ui {
 	/// agent sitting in the focused pane gets the next lighter shade on top of it.
 	fn row_background(&self, row: &Row) -> Option<ratatui::style::Color> {
 		let focused = self.focused.as_ref()?;
-		if row.pane() == Some((focused.host.as_str(), focused.pane.as_str())) {
+		if row.pane()
+			== Some((
+				focused.host.as_str(),
+				focused.socket.as_str(),
+				focused.pane.as_str(),
+			)) {
 			return Some(theme::BG2);
 		}
-		if row.session() == Some((focused.host.as_str(), focused.session.as_str())) {
+		if row.session()
+			== Some((
+				focused.host.as_str(),
+				focused.socket.as_str(),
+				focused.session.as_str(),
+			)) {
 			return Some(theme::BG1);
 		}
 		None
@@ -802,6 +842,7 @@ mod tests {
 	use ratatui::backend::TestBackend;
 
 	const WIDTH: u16 = 35;
+	const SOCK: &str = "/tmp/tmux-1000/default";
 
 	/// Four sessions and four agents, which is more rows than a short sidebar has.
 	/// `rosella` deliberately has no agents, so the very last row of the list is a
@@ -827,6 +868,7 @@ mod tests {
 					window_name: "pi".to_string(),
 					pane: pane.to_string(),
 					host: String::new(),
+					socket: SOCK.to_string(),
 				}),
 				state: AgentState::Busy as i32,
 				label: label.to_string(),
@@ -847,6 +889,7 @@ mod tests {
 				.collect(),
 			timestamp_ms: 0,
 			host: String::new(),
+			socket: SOCK.to_string(),
 			live_panes: ["%1", "%2", "%3", "%4"]
 				.iter()
 				.map(|p| p.to_string())

@@ -69,7 +69,9 @@ impl Paf for PafService {
 
 		// The returned id is the daemon's own, because two tmux plugins on two hosts
 		// happily report the same client_id.
-		let id = self.state.add_subscriber(client_id, req.host, raw_tx);
+		let id = self
+			.state
+			.add_subscriber(client_id, req.host, req.socket, raw_tx);
 
 		let state = self.state.clone();
 		tokio::spawn(async move {

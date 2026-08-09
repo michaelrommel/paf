@@ -2,20 +2,25 @@ syntax = "proto3";
 
 package paf.v1;
 
-// Location of an agent inside the tmux server.
+// Location of an agent inside a tmux server.
 //
-// A tmux pane id such as "%42" is unique per tmux server, and with remote hosts
-// reporting through an ssh tunnel there is more than one of those. The primary
-// key is therefore the pair (`host`, `pane`).
+// A tmux pane id such as "%42" is unique per tmux **server**, and there can be more
+// than one of those: several machines reporting through an ssh tunnel, and several
+// tmux servers on any one of them (`tmux -L other`). The primary key is therefore
+// the triple (`host`, `socket`, `pane`).
 //
 // `host` is the reporter's hostname, or `PAF_HOST` when set. Empty means "the
 // machine the daemon runs on", which is what pre-remote clients send.
+//
+// `socket` is the tmux server's `#{socket_path}`. Empty means the reporter could not
+// determine it, which is only honest when there is no tmux server at all.
 message PaneRef {
 	string session = 1;
 	uint32 window = 2;
 	string window_name = 3;
 	string pane = 4;
 	string host = 5;
+	string socket = 6;
 }
 
 enum AgentState {
@@ -82,6 +87,15 @@ message SessionList {
 	// Host these sessions live on. A report replaces only that host's sessions and
 	// reaps only that host's agents, so one tmux server can never erase another.
 	string host = 4;
+	// The reporting tmux server's `#{socket_path}`, which narrows that further: a
+	// report speaks for one server, not for the whole machine. A leftover process
+	// whose `$TMUX` points at a server that has since died would otherwise send an
+	// empty list and wipe every session on a perfectly healthy host.
+	//
+	// Empty together with an empty `sessions` is the one case that clears the whole
+	// host: it means the sender found no tmux server at all, which is what finally
+	// empties the sidebar after the last session closes.
+	string socket = 5;
 	// Every pane id the tmux server currently has, across all sessions. The daemon
 	// uses this to reap agents whose pane died without anyone getting to report it,
 	// which is the normal case when tmux tears down its last session and kills the
@@ -107,6 +121,8 @@ message SubscribeRequest {
 	// matches the target pane, so the remote plugin never tries to select a
 	// session that lives on the local tmux server.
 	string host = 3;
+	// The tmux server this plugin drives, for the same reason one level down.
+	string socket = 4;
 }
 
 message SwitchTo {
@@ -143,10 +159,12 @@ message SessionGroup {
 	string session = 1;
 	// Host this session lives on, empty for the daemon's own machine.
 	string host = 6;
-	// True when any session on this host is attached, that is, when the user could
-	// actually be switched there. Groups are ordered reachable first, and the
+	// True when any session on this tmux server is attached, that is, when the user
+	// could actually be switched there. Groups are ordered reachable first, and the
 	// sidebar draws a separator at the boundary.
 	bool reachable = 7;
+	// The tmux server this session belongs to.
+	string socket = 8;
 	repeated Agent agents = 2;
 	// Zero when the tmux plugin has not reported yet, for example just after the
 	// daemon restarted.

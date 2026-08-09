@@ -88,6 +88,8 @@ interface PaneRef {
 	windowName: string;
 	pane: string;
 	host: string;
+	/** tmux #{socket_path}: a pane id is only unique within one tmux server. */
+	socket: string;
 }
 
 interface GitInfo {
@@ -236,16 +238,18 @@ class PafReporter {
 		if (this.paneRef && now - this.paneCheckedAt < PANE_CACHE_MS) return this.paneRef;
 		this.paneCheckedAt = now;
 		try {
-			const format = "#{session_name}\t#{window_index}\t#{window_name}\t#{pane_id}";
+			const format =
+				"#{session_name}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{socket_path}";
 			const { stdout } = await execFileAsync("tmux", ["display-message", "-p", "-t", pane, format]);
 			const parts = stdout.replace(/\n$/, "").split("\t");
-			if (parts.length === 4) {
+			if (parts.length === 5) {
 				this.paneRef = {
 					session: parts[0],
 					window: Number.parseInt(parts[1], 10) || 0,
 					windowName: parts[2],
 					pane: parts[3],
 					host: HOST,
+					socket: parts[4],
 				};
 			}
 		} catch {
