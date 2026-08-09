@@ -427,7 +427,7 @@ Gruvbox dark, hard contrast.
    ○ 1 dotfiles
         main
 
- v0.2.0 · 8db63e1                 <- pinned to the last row
+ v0.3.0 · 8db63e1                 <- pinned to the last row
 ```
 
 - The heading is three rows: the title centred, the agent count centred below it,
@@ -497,7 +497,7 @@ the whole repository anyway and only needs to be told where to look.
 | Tool | Root file | Command |
 |------|-----------|---------|
 | cargo | `Cargo.toml` | `cargo install --git https://github.com/michaelrommel/paf paf-daemon paf-client` |
-| pi | `package.json` | `pi install git:github.com/michaelrommel/paf@v0.2.0` |
+| pi | `package.json` | `pi install git:github.com/michaelrommel/paf@v0.3.0` |
 | tpm | `paf.tmux` | `set -g @plugin 'michaelrommel/paf'` |
 
 The `pi` manifest points at `pi-paf-extension/index.ts`, and `workspaces` is what makes

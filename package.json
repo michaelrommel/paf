@@ -1,6 +1,6 @@
 {
 	"name": "paf",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"private": true,
 	"description": "Puny Agent Fleet: a sidebar of running coding agents beside tmux",
 	"license": "MIT",

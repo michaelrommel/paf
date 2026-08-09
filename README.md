@@ -52,7 +52,7 @@ the right pane on a click.
    ● 4 logsanitiz
         feature/very-long-branch-…
 
-              v0.2.0 · 8db63e1
+              v0.3.0 · 8db63e1
 ```
 
 | Marker | Meaning |
@@ -115,7 +115,7 @@ some installs use `~/.config/pi/agent` rather than `~/.pi/agent`.
 Otherwise install it as a pi package, pinned to a tag:
 
 ```bash
-pi install git:github.com/michaelrommel/paf@v0.2.0   # or: pi install /path/to/paf
+pi install git:github.com/michaelrommel/paf@v0.3.0   # or: pi install /path/to/paf
 ```
 
 Note that packages are not in the auto-discovered locations, so `/reload` does not
@@ -238,7 +238,7 @@ The full list, including the WSL specific knobs, is in [AGENTS.md](AGENTS.md#env
 
 ## Status
 
-v0.2.0, early but in daily use.
+v0.3.0, early but in daily use.
 
 Developed on WSL2 with the WezTerm GUI on the Windows side, so the WSL specific paths
 are the best tested ones. Plain Linux should work and is less exercised; macOS is
