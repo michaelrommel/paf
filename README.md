@@ -35,22 +35,26 @@ the right pane on a click.
 ## The sidebar
 
 ```
- PAF (Puny Agent Fleet) · 2 agents
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-   fleetshell                          <- a session with no agent in it
-   1 window, 1 pane
-
-   fleetsuite
-   1 window, 1 pane
-   ○ 1 fleetsuite
-        main
-
-=> paf-project                         <- session of the focused pane
-   4 windows, 6 panes
-   ⣽ 3 paf                             <- the focused pane itself
-        main
-   ● 4 logsanitiz
+      PAF (Puny Agent Fleet)
+             4 agents
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+ workstation                       <- host heading, only when >1 host reports
+ fleetshell                      ▐ <- a session with no agent in it
+   1 window, 1 pane              ▐
+                                 ▐ <- scrollbar, only while the rows overflow
+ paf                             │ <- session of the focused pane
+   4 windows, 6 panes            │
+   ⣽ 3 paf                       │ <- the focused pane itself
+        main                     │
+   ● 4 logsanitiz                │
         feature/very-long-branch-…
+
+──  detached  ─────────────────── <- alive, but you are not there
+ thinkpad
+ dotfiles
+   1 window, 1 pane
+   ○ 1 dotfiles
+        main
 
               v0.3.1 · 8db63e1
 ```
@@ -60,6 +64,7 @@ the right pane on a click.
 | yellow braille spinner | agent is working |
 | green filled dot | finished, and you have not looked yet |
 | hollow dot | idle, nothing pending |
+| purple `?` | blocked on a question |
 | blue branch glyph | git branch of the agent's working directory |
 | purple fork glyph | the agent sits in a linked git worktree |
 
@@ -67,14 +72,20 @@ The session containing the focused pane is drawn as a highlighted block, and the
 agent one shade brighter on top of it. An agent that finishes while its own pane is
 focused goes straight to idle without a chime, because you were already watching.
 
+Rows below the `detached` separator run on a tmux server with no attached client. They
+still report and still chime, they just cannot be switched to, so they render dimmed and
+ignore a click. Their state glyph keeps its colour: a green dot is still true.
+
 ## Features
 
 - **Live status per agent**, pushed by a pi extension rather than polled
 - **Every tmux session listed**, agent or not, with its window and pane counts, so a
   session you forgot about is still in front of you
+- **Remote machines in the same sidebar**, over an ssh reverse tunnel. The daemon stays
+  where your speakers and your window manager are; only the reporters move
 - **Grouped by tmux session**, with the git branch under each agent
 - **Click or `Enter` to jump**: an agent switches to its pane, a session switches to the
-  session; either way the terminal is raised
+  session; either way the terminal is raised, across machines and through a nested tmux
 - **Completion chime**, debounced, and suppressed when you are already watching
 - **Survives restarts**: agents re-announce themselves when the daemon comes back
 - **Heals renames**: renaming a tmux session or window is picked up automatically
@@ -198,6 +209,46 @@ The width is a preference. The sidebar adapts to whatever it is given and trunca
 labels and branches with an ellipsis, so pick what suits your branch names; 28 to 35
 columns is comfortable.
 
+## Remote machines
+
+paf does not run a daemon per machine. The daemon is the part bolted to your speakers
+and your window manager, so it stays put; the reporters move. An **ssh reverse tunnel**
+makes the local daemon reachable from the remote:
+
+```
+Host workstation
+    RemoteForward 7878 127.0.0.1:7878
+```
+
+Install `paf-client`, the tmux plugin and the pi extension on the remote as well, and
+its agents appear in the same sidebar, under a host heading. Chimes still play locally,
+clicking still raises your terminal, and nothing listens on the remote.
+
+There are two ways to reach the remote tmux, and both work.
+
+**Swap.** Detach the local tmux and attach the remote one in its place. Local agents
+keep running and keep chiming, they are simply below the `detached` separator until you
+come back.
+
+**Nest.** Keep the local tmux attached, run the ssh in one of its windows, and attach
+the remote tmux inside that pane. Both fleets stay reachable at once. Tell paf which
+window is the doorway, so that clicking a remote agent raises it before switching
+inside:
+
+```bash
+tmux set-option -w @paf-host workstation
+```
+
+Easiest as a wrapper, so the route retires with the tunnel:
+
+```bash
+sshpaf() {
+	tmux set-option -w @paf-host "$1"
+	ssh -R 7878:127.0.0.1:7878 "$1"
+	tmux set-option -uw @paf-host
+}
+```
+
 ## Keys
 
 | Key | Action |
@@ -233,12 +284,15 @@ paf-client snapshot
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `PAF_ADDR` | `127.0.0.1:7878` | daemon listen / connect address |
+| `PAF_HOST` | hostname | name this machine reports itself under |
 | `PAF_LOG` | `info` | tracing filter |
 | `PAF_LOG_FILE` | unset | log file; without it logs are dropped |
 | `PAF_SOUND` | on | `off` or `0` disables the chime |
 | `PAF_SOUND_DONE` | `assets/done.wav` | explicit path to the completion sound |
 | `PAF_WEZTERM_BIN` | autodetected | wezterm binary the daemon drives |
 | `PAF_WEZTERM_PANE` | discovered | explicit wezterm pane id of the tmux side |
+| `PAF_WEZTERM_SOCKET` | discovered | explicit wezterm GUI socket path |
+| `PAF_CLIENT` | autodetected | path to `paf-client`, for the plugin and the poll |
 
 The full list, including the WSL specific knobs, is in [AGENTS.md](AGENTS.md#environment).
 
@@ -250,14 +304,16 @@ Developed on WSL2 with the WezTerm GUI on the Windows side, so the WSL specific 
 are the best tested ones. Plain Linux should work and is less exercised; macOS is
 untested. `NEEDS_ATTENTION` needs
 [@juicesharp/rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question)
-installed, and is inert without it. There are no automated tests yet.
+installed, and is inert without it.
 
 ## Design notes
 
 [AGENTS.md](AGENTS.md) documents the architecture and, more usefully, the reasoning behind
-the awkward parts: the focus model and why `pane-focus-out` matters, how stale pane
-locations heal, why the daemon never calls wezterm from the UI thread, and the WSL
-specific handling of `WSLENV` and the WezTerm GUI socket.
+the awkward parts: the focus model and why `pane-focus-out` matters, why a session report
+speaks for one tmux server rather than one machine, how the sidebar identifies its own
+wezterm pane when the terminal will not tell it, how stale pane locations heal, why the
+daemon never calls wezterm from the UI thread, and the WSL specific handling of `WSLENV`
+and the WezTerm GUI socket.
 
 ## How this was built
 
