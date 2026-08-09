@@ -67,8 +67,9 @@ impl Paf for PafService {
 		let (raw_tx, mut raw_rx) = mpsc::channel::<Command>(32);
 		let (tx, rx) = mpsc::channel::<Result<Command, Status>>(32);
 
-		self.state
-			.add_subscriber(client_id.clone(), req.host, raw_tx);
+		// The returned id is the daemon's own, because two tmux plugins on two hosts
+		// happily report the same client_id.
+		let id = self.state.add_subscriber(client_id, req.host, raw_tx);
 
 		let state = self.state.clone();
 		tokio::spawn(async move {
@@ -77,8 +78,7 @@ impl Paf for PafService {
 					break;
 				}
 			}
-			state.remove_subscriber(&client_id);
-			tracing::info!(%client_id, "subscriber gone");
+			state.remove_subscriber(id);
 		});
 
 		Ok(Response::new(ReceiverStream::new(rx)))

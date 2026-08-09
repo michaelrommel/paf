@@ -47,7 +47,10 @@ trap cleanup EXIT
 ) &
 TIMER=$!
 
+# The client id is a label for the daemon's log, not a key, but make it unique per
+# machine anyway: with a remote host reporting through an ssh tunnel there are two
+# tmux plugins talking to one daemon, and the same user has the same uid on both.
 while true; do
-	"$CLIENT" listen --client-id "tmux-$(id -u)" >/dev/null 2>&1 || true
+	"$CLIENT" listen --client-id "tmux-$(id -u)@$(uname -n)" >/dev/null 2>&1 || true
 	sleep 2
 done

@@ -297,6 +297,8 @@ impl Ui {
 	/// wondering why the sidebar ignored them. The dimmed rendering is the answer.
 	fn activate_row(&self, row: &Row) {
 		if !row.reachable() {
+			// Silent by design, and indistinguishable from a bug without this line.
+			tracing::debug!("row is on a host with no attached tmux client, ignoring");
 			return;
 		}
 		match row {

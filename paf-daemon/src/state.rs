@@ -52,6 +52,21 @@ fn norm_host(host: &str) -> String {
 	}
 }
 
+/// Identity of a subscribed tmux plugin.
+///
+/// Assigned by the daemon rather than taken from the client. `listen.sh` names
+/// itself `tmux-$(id -u)`, which is the same string on every machine the same user
+/// is logged into, so keying the map on it made a second host silently evict the
+/// first and take its place. A client supplied name is a label, never a key.
+type SubscriberId = u64;
+
+struct Subscriber {
+	/// For the log only, so a human can tell which plugin this is.
+	client_id: String,
+	host: String,
+	tx: mpsc::Sender<Command>,
+}
+
 /// Everything the daemon knows, guarded by a single mutex.
 #[derive(Default)]
 pub struct Inner {
@@ -61,7 +76,8 @@ pub struct Inner {
 	/// Last time each remote host said anything, for the TTL above.
 	hosts_seen: HashMap<String, i64>,
 	focused: Option<PaneRef>,
-	subscribers: HashMap<String, (String, mpsc::Sender<Command>)>,
+	subscribers: HashMap<SubscriberId, Subscriber>,
+	next_subscriber: SubscriberId,
 }
 
 #[derive(Clone, Default)]
@@ -331,14 +347,34 @@ impl AppState {
 		}
 	}
 
-	pub fn add_subscriber(&self, client_id: String, host: String, tx: mpsc::Sender<Command>) {
+	/// Register a tmux plugin and return the handle used to drop it again.
+	pub fn add_subscriber(
+		&self,
+		client_id: String,
+		host: String,
+		tx: mpsc::Sender<Command>,
+	) -> SubscriberId {
 		let mut inner = self.inner.lock().unwrap();
-		inner.subscribers.insert(client_id, (norm_host(&host), tx));
+		let id = inner.next_subscriber;
+		inner.next_subscriber += 1;
+		let host = norm_host(&host);
+		tracing::info!(%client_id, %host, "subscriber joined");
+		inner.subscribers.insert(
+			id,
+			Subscriber {
+				client_id,
+				host,
+				tx,
+			},
+		);
+		id
 	}
 
-	pub fn remove_subscriber(&self, client_id: &str) {
+	pub fn remove_subscriber(&self, id: SubscriberId) {
 		let mut inner = self.inner.lock().unwrap();
-		inner.subscribers.remove(client_id);
+		if let Some(gone) = inner.subscribers.remove(&id) {
+			tracing::info!(client_id = %gone.client_id, host = %gone.host, "subscriber gone");
+		}
 	}
 
 	/// Push a command to the tmux plugin instances running on one host.
@@ -354,8 +390,8 @@ impl AppState {
 			inner
 				.subscribers
 				.values()
-				.filter(|(h, _)| *h == host)
-				.map(|(_, tx)| tx.clone())
+				.filter(|s| s.host == host)
+				.map(|s| s.tx.clone())
 				.collect()
 		};
 		tracing::debug!(%host, subscribers = senders.len(), "send");
@@ -596,5 +632,59 @@ mod tests {
 		assert_eq!(groups[0].host, "");
 		assert_eq!(groups[0].agents.len(), 1);
 		assert!(groups[0].reachable);
+	}
+
+	fn ping() -> Command {
+		Command {
+			command: Some(paf_proto::v1::command::Command::Ping(paf_proto::v1::Ping {
+				timestamp_ms: 0,
+			})),
+		}
+	}
+
+	/// Both tmux plugins name themselves `tmux-$(id -u)`, and the same user has the
+	/// same uid on both machines. Keying the subscriber map on that made the second
+	/// host evict the first, so a SwitchTo for the remote reached nobody and clicking
+	/// a remote agent did nothing at all.
+	#[tokio::test]
+	async fn a_second_host_does_not_evict_the_first() {
+		let state = AppState::new();
+		let (local_tx, mut local_rx) = mpsc::channel(4);
+		let (remote_tx, mut remote_rx) = mpsc::channel(4);
+		state.add_subscriber("tmux-1000".to_string(), String::new(), local_tx);
+		state.add_subscriber("tmux-1000".to_string(), "rosella".to_string(), remote_tx);
+
+		state.send_to_host("rosella", ping());
+		assert!(remote_rx.recv().await.is_some(), "remote got nothing");
+		assert!(
+			local_rx.try_recv().is_err(),
+			"local should not have been told"
+		);
+
+		state.send_to_host("", ping());
+		assert!(local_rx.recv().await.is_some(), "local got nothing");
+		assert!(
+			remote_rx.try_recv().is_err(),
+			"remote should not have been told"
+		);
+	}
+
+	/// Dropping one subscriber must not drop the other one sharing its client id.
+	#[tokio::test]
+	async fn removing_one_subscriber_leaves_the_other() {
+		let state = AppState::new();
+		let (local_tx, local_rx) = mpsc::channel(4);
+		let (remote_tx, mut remote_rx) = mpsc::channel(4);
+		let local = state.add_subscriber("tmux-1000".to_string(), String::new(), local_tx);
+		state.add_subscriber("tmux-1000".to_string(), "rosella".to_string(), remote_tx);
+
+		drop(local_rx);
+		state.remove_subscriber(local);
+
+		state.send_to_host("rosella", ping());
+		assert!(
+			remote_rx.recv().await.is_some(),
+			"remote was collateral damage"
+		);
 	}
 }
