@@ -367,6 +367,11 @@ impl AppState {
 			.collect();
 
 		let mut groups: BTreeMap<SessionKey, Vec<Agent>> = BTreeMap::new();
+		let gateways = if show_gateways() {
+			HashSet::new()
+		} else {
+			inner.gateway_sessions()
+		};
 		// Every tmux session gets a group, so sessions without agents are visible.
 		for key in inner.sessions.keys() {
 			groups.entry(key.clone()).or_default();
@@ -386,6 +391,10 @@ impl AppState {
 		}
 		let mut sessions: Vec<SessionGroup> = groups
 			.into_iter()
+			// A session that exists only to hold ssh doorways is plumbing, not a place
+			// work happens, and its contents are already on show as the remote host's
+			// own group.
+			.filter(|(key, agents)| !(agents.is_empty() && gateways.contains(key)))
 			.map(|((host, socket, session), mut agents)| {
 				agents.sort_by_key(|a| {
 					let p = a.pane_ref.as_ref();
@@ -547,7 +556,54 @@ fn switch_command(pane_ref: PaneRef) -> Command {
 /// `@paf-host` declaration cannot spin.
 const MAX_NESTING: usize = 4;
 
+/// Whether to keep gateway sessions on show. Off by default; see
+/// `Inner::gateway_sessions`.
+fn show_gateways() -> bool {
+	std::env::var("PAF_SHOW_GATEWAYS")
+		.map(|value| !matches!(value.trim(), "" | "0" | "off" | "false"))
+		.unwrap_or(false)
+}
+
 impl Inner {
+	/// Sessions that exist only to hold doorways to other machines.
+	///
+	/// The nested layout needs somewhere to run the ssh, and that session is
+	/// plumbing: nothing happens in it, and what is behind it is already on show as
+	/// the remote host's own group. Listing it is clutter.
+	///
+	/// Derived rather than declared, so it cannot strand anything:
+	///
+	/// - **every** window must be a doorway. Add an ordinary window and the session
+	///   comes back with nothing reconfigured. Several doorways to several machines
+	///   still count as plumbing, which is the one-gateway-many-remotes layout.
+	/// - it must hold no agents. An agent is never hidden, whatever else is true.
+	/// - the hosts behind those doorways must currently be reporting. So when a
+	///   tunnel dies and the remote is pruned, its group disappears and the way back
+	///   to it reappears in the same breath. That also covers `@paf-host` left set by
+	///   hand after the ssh exited, which no wrapper can clean up.
+	fn gateway_sessions(&self) -> HashSet<SessionKey> {
+		let mut doorways: HashMap<SessionKey, (HashSet<u32>, bool)> = HashMap::new();
+		for (target, via) in &self.routes {
+			let key = (via.host.clone(), via.socket.clone(), via.session.clone());
+			let live = self.hosts_seen.contains_key(target);
+			let entry = doorways.entry(key).or_insert((HashSet::new(), true));
+			entry.0.insert(via.window);
+			entry.1 &= live;
+		}
+		doorways
+			.into_iter()
+			.filter(|(_, (_, live))| *live)
+			.filter(|(key, (windows, _))| {
+				// Unreported sessions have no window count to compare against, and
+				// guessing would hide something we know nothing about.
+				self.sessions
+					.get(key)
+					.is_some_and(|meta| meta.windows as usize == windows.len())
+			})
+			.map(|(key, _)| key)
+			.collect()
+	}
+
 	/// The pane the user is actually looking at.
 	///
 	/// Several tmux servers can report a focused pane at once, and in the nested
@@ -1174,5 +1230,109 @@ mod tests {
 			.map(|a| a.state)
 			.collect();
 		assert_eq!(states, vec![AgentState::Idle as i32], "{states:?}");
+	}
+
+	/// A session list for `host`/`SOCK` declaring `windows` windows, one of which is a
+	/// doorway to `via_host`.
+	fn gateway_report(session: &str, windows: u32, via_host: &str, window: u32) -> SessionList {
+		let mut list = SessionList {
+			sessions: vec![TmuxSession {
+				name: session.to_string(),
+				windows,
+				panes: windows,
+				attached: true,
+			}],
+			timestamp_ms: 0,
+			host: String::new(),
+			socket: SOCK.to_string(),
+			live_panes: vec!["%7".to_string()],
+			routes: vec![HostRoute {
+				host: via_host.to_string(),
+				pane_ref: Some(PaneRef {
+					session: session.to_string(),
+					window,
+					window_name: "remote".to_string(),
+					pane: "%7".to_string(),
+					host: String::new(),
+					socket: SOCK.to_string(),
+				}),
+			}],
+		};
+		list.sessions[0].attached = true;
+		list
+	}
+
+	fn session_names(state: &AppState) -> Vec<String> {
+		state
+			.snapshot()
+			.sessions
+			.into_iter()
+			.map(|g| format!("{}/{}", g.host, g.session))
+			.collect()
+	}
+
+	/// The session holding the ssh is plumbing: nothing happens in it, and what is
+	/// behind it is already on show as the remote's own group.
+	#[test]
+	fn a_pure_gateway_session_is_hidden() {
+		let state = AppState::new();
+		state.apply_sessions(host_sessions("rosella", &["pesh"], &["%1"], true));
+		state.apply_sessions(gateway_report("remote", 1, "rosella", 0));
+
+		assert_eq!(session_names(&state), vec!["rosella/pesh".to_string()]);
+	}
+
+	/// One gateway session for several machines is still plumbing.
+	#[test]
+	fn several_doorways_in_one_session_are_still_a_gateway() {
+		let state = AppState::new();
+		state.apply_sessions(host_sessions("rosella", &["pesh"], &["%1"], true));
+		state.apply_sessions(host_sessions("thinkpad", &["dots"], &["%1"], true));
+		let mut report = gateway_report("remote", 2, "rosella", 0);
+		report.routes.push(HostRoute {
+			host: "thinkpad".to_string(),
+			pane_ref: Some(server_pane_ref("", SOCK, "remote", "%8")),
+		});
+		if let Some(via) = report.routes[1].pane_ref.as_mut() {
+			via.window = 1;
+		}
+		report.live_panes.push("%8".to_string());
+		state.apply_sessions(report);
+
+		let names = session_names(&state);
+		assert!(!names.iter().any(|n| n.ends_with("/remote")), "{names:?}");
+	}
+
+	/// Add an ordinary window and it is no longer pure plumbing, with nothing
+	/// reconfigured.
+	#[test]
+	fn a_gateway_session_with_another_window_stays() {
+		let state = AppState::new();
+		state.apply_sessions(host_sessions("rosella", &["pesh"], &["%1"], true));
+		state.apply_sessions(gateway_report("remote", 2, "rosella", 0));
+
+		assert!(session_names(&state).contains(&"/remote".to_string()));
+	}
+
+	/// An agent is never hidden, whatever else is true of its session.
+	#[test]
+	fn a_gateway_session_holding_an_agent_stays() {
+		let state = AppState::new();
+		state.apply_sessions(host_sessions("rosella", &["pesh"], &["%1"], true));
+		state.apply_sessions(gateway_report("remote", 1, "rosella", 0));
+		server_agent(&state, "", SOCK, "remote", "%9");
+
+		assert!(session_names(&state).contains(&"/remote".to_string()));
+	}
+
+	/// When the tunnel dies and the remote is pruned, its group goes and the way back
+	/// to it reappears in the same breath.
+	#[test]
+	fn a_gateway_reappears_when_its_host_goes_quiet() {
+		let state = AppState::new();
+		// rosella has never reported: the doorway leads nowhere we know of.
+		state.apply_sessions(gateway_report("remote", 1, "rosella", 0));
+
+		assert!(session_names(&state).contains(&"/remote".to_string()));
 	}
 }

@@ -239,6 +239,12 @@ inside:
 tmux set-option -w @paf-host workstation
 ```
 
+The gateway session then **disappears from the sidebar**, because it is plumbing: what
+is behind it is already listed as the remote's own group. It comes back by itself if you
+add an ordinary window to it, if an agent runs in it, or if the remote stops reporting,
+which is exactly when you need the way back. `PAF_SHOW_GATEWAYS=1` keeps it visible, and
+`prefix + s` reaches it either way.
+
 Easiest as a wrapper, so the route retires with the tunnel:
 
 ```bash
@@ -287,6 +293,7 @@ paf-client snapshot
 | `PAF_HOST` | hostname | name this machine reports itself under |
 | `PAF_LOG` | `info` | tracing filter |
 | `PAF_LOG_FILE` | unset | log file; without it logs are dropped |
+| `PAF_SHOW_GATEWAYS` | off | `1` keeps ssh gateway sessions in the list |
 | `PAF_SOUND` | on | `off` or `0` disables the chime |
 | `PAF_SOUND_DONE` | `assets/done.wav` | explicit path to the completion sound |
 | `PAF_WEZTERM_BIN` | autodetected | wezterm binary the daemon drives |

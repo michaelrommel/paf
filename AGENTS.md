@@ -363,6 +363,28 @@ replaces them wholesale and the 5 s liveness poll retires a stale one within sec
 A route from a host to itself is a loop and is ignored. With no route the switch falls
 back to the single hop, which is exactly what the swap layout wants.
 
+### Gateway sessions
+
+The nested layout needs somewhere to run the ssh, and that session is plumbing: nothing
+happens in it, and what is behind it is already on show as the remote host's own group.
+It is hidden from the sidebar.
+
+Derived rather than declared, so it cannot strand anything. A session is a gateway when
+**every** window is a doorway, it holds **no agents**, and the hosts behind those
+doorways are **currently reporting**. Each clause earns its place:
+
+- every window, so adding an ordinary window brings the session back with nothing
+  reconfigured. Several doorways to several machines still count, which is the
+  one-gateway-many-remotes layout
+- no agents, because an agent is never hidden whatever else is true
+- currently reporting, so that when a tunnel dies and the remote is pruned its group
+  disappears and the way back to it reappears in the same breath. That also covers
+  `@paf-host` left set by hand after the ssh exited, which no wrapper can clean up
+
+A session the plugin has not reported has no window count to compare against, and is
+never hidden on a guess. `PAF_SHOW_GATEWAYS=1` keeps them all on show, and
+`prefix + s` reaches them regardless.
+
 ### Reachability
 
 A host is **reachable** when any of its sessions has an attached tmux client, which is
@@ -770,6 +792,7 @@ paf-daemon
 | `PAF_WEZTERM_BIN`   | `wezterm.exe`      | wezterm binary the daemon drives           |
 | `PAF_WEZTERM_PANE`  | discovered         | explicit wezterm pane id of the tmux side  |
 | `PAF_WEZTERM_SOCKET`| newest gui-sock-*  | explicit wezterm GUI socket path            |
+| `PAF_SHOW_GATEWAYS` | off                | `1` keeps ssh gateway sessions in the list |
 | `PAF_SOUND`         | on                 | `off` or `0` disables the chime            |
 | `PAF_SOUND_DONE`    | `assets/done.wav`  | explicit path to the completion sound      |
 | `PAF_SOUND_ATTENTION` | `assets/request.wav` | explicit path to the question sound    |
