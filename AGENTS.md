@@ -511,6 +511,15 @@ runtime and the docs say not to bundle it, so it is not installed and `npm run t
 reports it missing. Install it locally with `npm install --no-save
 @earendil-works/pi-coding-agent` when a full typecheck is wanted.
 
+| Audience | Route |
+|----------|-------|
+| developing | `"extensions": ["/path/to/paf"]` in `settings.json`, see Install below |
+| a clone | `pi install /path/to/paf` |
+| a stranger | `pi install git:github.com/michaelrommel/paf@v0.3.0` |
+
+All three end up loading the same real path, which is what makes the hoisted
+`node_modules` at the repository root resolvable.
+
 The root `paf.tmux` exists only because tpm executes `*.tmux` at the top level of a
 plugin directory and nothing deeper. It checks two things before handing over, because
 tpm has no build step and updates the scripts (`prefix + U`) while cargo updates the
@@ -539,13 +548,35 @@ npm run typecheck
 
 ## Install
 
-pi extension, symlinked so `/reload` picks up edits. Keep this for development: only
-the auto-discovered locations are hot reloadable, a package installed with `pi install`
-is not.
+pi extension, for development, pointed at the checkout from `settings.json`:
 
-```bash
-ln -s /home/rommel/software/paf/pi-paf-extension ~/.pi/agent/extensions/paf
+```json
+{
+  "extensions": ["/home/rommel/software/paf"]
+}
 ```
+
+pi reads the root `package.json` manifest from there and finds
+`pi-paf-extension/index.ts`, the same route a git install takes, so development and
+distribution agree.
+
+A **symlink into `~/.pi/agent/extensions/` does not work**, and the failure is worth
+remembering because it looks like a dependency problem rather than a path one. pi
+resolves an extension path with `path.resolve`, never `realpath`, then hands it to
+`jiti`. Module resolution therefore walks up from the *symlink*:
+
+```
+~/.pi/agent/extensions/paf/node_modules   <- traverses the symlink, so this one works
+~/.pi/agent/extensions/node_modules       <- from here on, nowhere near the repo
+~/.pi/agent/node_modules
+...
+```
+
+Only the first candidate crosses back into the repository. That is why symlinking used
+to work: `npm install` inside `pi-paf-extension/` put `node_modules` exactly there.
+Moving to npm workspaces hoisted it to the repository root, one level above the symlink
+target, out of reach of every candidate, and the extension started failing with
+`Cannot find module '@grpc/grpc-js'`.
 
 tmux plugin. It is a plain directory plugin and needs no plugin manager: symlink it
 next to your other plugins and run its entry script from `tmux.conf`.

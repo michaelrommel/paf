@@ -103,23 +103,29 @@ npm install                            # at the root, workspaces pull in the ext
 Everything below lives in this one repository, so pick whichever route suits you. Each
 tool clones the whole repo and finds one conventional file at the root.
 
-**1. pi extension.** For development, symlink it so `/reload` picks up edits:
+**1. pi extension.** For development, point pi at the checkout in
+`settings.json` (`~/.pi/agent/settings.json`, or `~/.config/pi/agent/settings.json`,
+whichever `echo $PI_CODING_AGENT_DIR` reports):
 
-```bash
-ln -s "$PWD/pi-paf-extension" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions/paf"
+```json
+{
+  "extensions": ["/path/to/paf"]
+}
 ```
 
-`PI_CODING_AGENT_DIR` is set by pi; check `echo $PI_CODING_AGENT_DIR` if unsure, as
-some installs use `~/.config/pi/agent` rather than `~/.pi/agent`.
+pi reads the root `package.json` manifest to find `pi-paf-extension/index.ts`, exactly
+as a git install does, and `/reload` picks up edits.
+
+> Do **not** symlink the extension into `~/.pi/agent/extensions/`. pi resolves that
+> path with `path.resolve`, not `realpath`, so Node looks for `node_modules` next to
+> the *symlink* and never reaches the repository. The dependencies live in the
+> workspace root, so the extension fails with `Cannot find module '@grpc/grpc-js'`.
 
 Otherwise install it as a pi package, pinned to a tag:
 
 ```bash
 pi install git:github.com/michaelrommel/paf@v0.3.0   # or: pi install /path/to/paf
 ```
-
-Note that packages are not in the auto-discovered locations, so `/reload` does not
-cover them. Keep the symlink if you intend to edit the extension.
 
 **2. tmux plugin.** A plain directory plugin, no plugin manager needed:
 
