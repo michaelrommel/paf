@@ -56,7 +56,7 @@ the right pane on a click.
    ○ 1 dotfiles
         main
 
-              v0.4.0 · 8db63e1
+              v0.5.0 · 8db63e1
 ```
 
 | Marker | Meaning |
@@ -135,7 +135,7 @@ as a git install does, and `/reload` picks up edits.
 Otherwise install it as a pi package, pinned to a tag:
 
 ```bash
-pi install git:github.com/michaelrommel/paf@v0.4.0   # or: pi install /path/to/paf
+pi install git:github.com/michaelrommel/paf@v0.5.0   # or: pi install /path/to/paf
 ```
 
 **2. tmux plugin.** A plain directory plugin, no plugin manager needed:
@@ -305,7 +305,7 @@ The full list, including the WSL specific knobs, is in [AGENTS.md](AGENTS.md#env
 
 ## Status
 
-v0.4.0, early but in daily use.
+v0.5.0, early but in daily use.
 
 Developed on WSL2 with the WezTerm GUI on the Windows side, so the WSL specific paths
 are the best tested ones. Plain Linux should work and is less exercised; macOS is
