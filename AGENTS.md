@@ -604,8 +604,15 @@ run-shell "${HOME}/.local/share/tmux/plugins/paf/paf.tmux"
 
 The scripts resolve their own directory with `cd -P`, so the symlink still leads back to
 the checkout that holds `target/`, which is how `paf-client` is found. Sourcing the config
-repeatedly is safe: the hooks are simply overwritten and a `flock` guard keeps a single
-listener per tmux server.
+repeatedly is safe: the hooks are simply overwritten and a pid recorded in the global
+tmux option `@paf-listen-pid` keeps a single listener per tmux server.
+
+tmux is the registry for that guard because its scope is exactly one tmux server, and
+because `flock`, which used to hold it, does not exist on macOS or the BSDs. There the
+missing command failed the test, the guard read that as "already locked" and every
+listener exited at once: sessions, focus and chimes all kept working, since those are
+plain hooks, and only `SwitchTo` silently did nothing. A recorded pid can be reused, so
+it is only believed when `ps` still shows `listen.sh` behind it.
 
 Sidebar, in the left WezTerm pane:
 
