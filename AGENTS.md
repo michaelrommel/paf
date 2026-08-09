@@ -527,7 +527,12 @@ binary, so the two halves of one released protocol drift apart under two differe
 commands:
 
 - `paf-client` missing, which is the normal state right after a tpm install
-- `paf-client --version` disagreeing with the workspace version in `Cargo.toml`
+- `paf-client --version` disagreeing with the workspace version in `Cargo.toml`, on
+  **major and minor only**. A patch release cannot change the protocol by definition,
+  so comparing the full version cries wolf on every documentation fix: v0.3.1 was
+  exactly that, and would have told every tpm user to reinstall a binary that had not
+  changed a byte. Pre-release suffixes are stripped first, so `0.4.0-rc1` reduces to
+  `0.4`
 
 Both report through `tmux display-message`, which is best effort: during server startup
 there may be no attached client and the message is dropped, while an interactive tpm
