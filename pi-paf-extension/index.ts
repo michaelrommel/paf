@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +11,30 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 const execFileAsync = promisify(execFile);
 const HERE = dirname(fileURLToPath(import.meta.url));
-const PROTO_PATH = join(HERE, "paf.proto");
+
+/**
+ * Locate the schema.
+ *
+ * `@grpc/proto-loader` wants a file at runtime, and the extension always ships
+ * inside the repository: a clone, a `pi install git:...` clone, or a local path
+ * install all keep `proto/` one directory up. Reading it from there beats keeping a
+ * synchronised second copy that can silently drift from the Rust crates.
+ *
+ * Node resolves module paths through symlinks by default, so this still finds the
+ * repository when the extension is symlinked into `~/.pi/agent/extensions/`.
+ *
+ * The sibling candidate is a door left open for a detached copy, and the throw is
+ * there because a missing schema is otherwise reported as a parse error.
+ */
+function resolveProtoPath(): string {
+	const candidates = [join(HERE, "..", "proto", "paf.proto"), join(HERE, "paf.proto")];
+	for (const candidate of candidates) {
+		if (existsSync(candidate)) return candidate;
+	}
+	throw new Error(`paf: paf.proto not found, looked in ${candidates.join(", ")}`);
+}
+
+const PROTO_PATH = resolveProtoPath();
 const DEFAULT_ADDR = "127.0.0.1:7878";
 /** How long a single connectivity watch waits before it is re-armed. */
 const WATCH_TIMEOUT_MS = 30_000;

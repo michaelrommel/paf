@@ -5,12 +5,19 @@
 	"type": "module",
 	"description": "Reports pi agent state to the paf daemon",
 	"scripts": {
-		"sync-proto": "cp ../proto/paf.proto ./paf.proto",
 		"typecheck": "tsc --noEmit --skipLibCheck --strict index.ts"
 	},
 	"dependencies": {
 		"@grpc/grpc-js": "^1.12.0",
 		"@grpc/proto-loader": "^0.7.13"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*"
+	},
+	"peerDependenciesMeta": {
+		"@earendil-works/pi-coding-agent": {
+			"optional": true
+		}
 	},
 	"devDependencies": {
 		"typescript": "^7.0.2"

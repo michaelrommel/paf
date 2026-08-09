@@ -95,12 +95,15 @@ focused goes straight to idle without a chime, because you were already watching
 git clone https://github.com/michaelrommel/paf
 cd paf
 cargo build --workspace --release      # needs protoc on PATH
-cd pi-paf-extension && npm install && cd ..
+npm install                            # at the root, workspaces pull in the extension
 ```
 
 ## Install
 
-**1. pi extension.** Symlink it so `/reload` picks up edits:
+Everything below lives in this one repository, so pick whichever route suits you. Each
+tool clones the whole repo and finds one conventional file at the root.
+
+**1. pi extension.** For development, symlink it so `/reload` picks up edits:
 
 ```bash
 ln -s "$PWD/pi-paf-extension" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extensions/paf"
@@ -108,6 +111,15 @@ ln -s "$PWD/pi-paf-extension" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/extension
 
 `PI_CODING_AGENT_DIR` is set by pi; check `echo $PI_CODING_AGENT_DIR` if unsure, as
 some installs use `~/.config/pi/agent` rather than `~/.pi/agent`.
+
+Otherwise install it as a pi package, pinned to a tag:
+
+```bash
+pi install git:github.com/michaelrommel/paf@v0.2.0   # or: pi install /path/to/paf
+```
+
+Note that packages are not in the auto-discovered locations, so `/reload` does not
+cover them. Keep the symlink if you intend to edit the extension.
 
 **2. tmux plugin.** A plain directory plugin, no plugin manager needed:
 
@@ -119,11 +131,28 @@ ln -s "$PWD/tmux-plugin" ~/.local/share/tmux/plugins/paf
 run-shell "${HOME}/.local/share/tmux/plugins/paf/paf.tmux"
 ```
 
+With tpm instead:
+
+```tmux
+set -g @plugin 'michaelrommel/paf'
+```
+
+tpm has no build step, so install the binaries yourself afterwards:
+
+```bash
+cargo install --git https://github.com/michaelrommel/paf paf-daemon paf-client
+```
+
+Order does not matter. The plugin re-resolves `paf-client` on every tmux hook, so it
+starts working the moment the binary appears, with nothing to reload. If it is missing,
+or if its version disagrees with the plugin, the plugin says so with a tmux message.
+
 The scripts resolve their own directory, so the symlink still finds `paf-client` in
 `target/release`. Put the binaries on your `PATH` or set `PAF_CLIENT` if you move them.
-The daemon looks `paf-client` up the same way: it polls it every few seconds to notice
-panes and sessions that died without anyone getting to say so, which is what tmux does
-when it closes its last session.
+`PATH` is checked first, so a `cargo install` shadows a local build; set `PAF_CLIENT` if
+you develop on the same machine. The daemon looks `paf-client` up the same way: it polls
+it every few seconds to notice panes and sessions that died without anyone getting to say
+so, which is what tmux does when it closes its last session.
 
 **3. The sidebar.** Run it in a narrow pane beside tmux:
 

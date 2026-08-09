@@ -1,0 +1,16 @@
+{
+	"name": "paf",
+	"version": "0.2.0",
+	"private": true,
+	"description": "Puny Agent Fleet: a sidebar of running coding agents beside tmux",
+	"license": "MIT",
+	"repository": "https://github.com/michaelrommel/paf",
+	"keywords": ["pi-package"],
+	"workspaces": ["pi-paf-extension"],
+	"pi": {
+		"extensions": ["pi-paf-extension/index.ts"]
+	},
+	"scripts": {
+		"typecheck": "npm run typecheck --workspace pi-paf-extension"
+	}
+}

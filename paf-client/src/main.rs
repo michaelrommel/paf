@@ -13,6 +13,7 @@ const DEFAULT_ADDR: &str = "127.0.0.1:7878";
 #[derive(Parser)]
 #[command(
 	name = "paf-client",
+	version,
 	about = "CLI bridge between tmux and the paf daemon"
 )]
 struct Cli {

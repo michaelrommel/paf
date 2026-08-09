@@ -40,9 +40,12 @@ Pure shell cannot speak gRPC, so the tmux plugin never talks gRPC directly. It s
 out to `paf-client`, which is compiled from the same workspace and shares `paf-proto`.
 This also gives us a debugging/scripting CLI for free.
 
-The pi extension speaks gRPC natively via `@grpc/grpc-js` + `@grpc/proto-loader`, loading
-`pi-paf-extension/paf.proto` at runtime. That file is a copy of `proto/paf.proto`; keep it
-in sync with `npm run sync-proto`.
+The pi extension speaks gRPC natively via `@grpc/grpc-js` + `@grpc/proto-loader`, reading
+`proto/paf.proto` directly at runtime. It resolves it one directory up from its own
+location, which holds for a clone, a `pi install git:` clone and a local path install
+alike, and Node resolves module paths through symlinks so the dev symlink into
+`~/.pi/agent/extensions/` finds it too. There is deliberately no second copy to keep in
+sync.
 
 ## WezTerm control
 
@@ -459,29 +462,76 @@ Gruvbox dark, hard contrast.
 
 ```
 paf/
-├── Cargo.toml              workspace
+├── Cargo.toml              workspace, and `cargo install --git` entry point
+├── package.json            pi package manifest, and `pi install git:` entry point
+├── paf.tmux                tpm shim, hands over to tmux-plugin/paf.tmux
+├── rustfmt.toml            hard_tabs
 ├── README.md
 ├── AGENTS.md
-├── proto/paf.proto         schema, source of truth
+├── proto/paf.proto         schema, source of truth, read directly by every consumer
 ├── paf-proto/              build.rs + generated tonic bindings
 ├── paf-daemon/
 ├── paf-client/
-├── pi-paf-extension/       TypeScript pi extension (index.ts + synced paf.proto)
+├── pi-paf-extension/       TypeScript pi extension (index.ts)
 ├── tmux-plugin/            paf.tmux + scripts
 ├── assets/                 paf.svg logo, done.wav and request.wav
 └── LICENSE
 ```
 
+## Distribution
+
+One repository, three installers, each satisfied by one conventional file at the root.
+Nothing is published to npm and there is no submodule: every one of these tools clones
+the whole repository anyway and only needs to be told where to look.
+
+| Tool | Root file | Command |
+|------|-----------|---------|
+| cargo | `Cargo.toml` | `cargo install --git https://github.com/michaelrommel/paf paf-daemon paf-client` |
+| pi | `package.json` | `pi install git:github.com/michaelrommel/paf@v0.2.0` |
+| tpm | `paf.tmux` | `set -g @plugin 'michaelrommel/paf'` |
+
+The `pi` manifest points at `pi-paf-extension/index.ts`, and `workspaces` is what makes
+that work: pi runs `npm install` at the **clone root** after a git install, so the grpc
+dependencies have to hoist into the root `node_modules` for Node to find them by walking
+up from the extension file. Without it the clone succeeds and the extension dies on its
+first `import * as grpc`.
+
+`@earendil-works/pi-coding-agent` is an **optional** peer dependency: pi provides it at
+runtime and the docs say not to bundle it, so it is not installed and `npm run typecheck`
+reports it missing. Install it locally with `npm install --no-save
+@earendil-works/pi-coding-agent` when a full typecheck is wanted.
+
+The root `paf.tmux` exists only because tpm executes `*.tmux` at the top level of a
+plugin directory and nothing deeper. It checks two things before handing over, because
+tpm has no build step and updates the scripts (`prefix + U`) while cargo updates the
+binary, so the two halves of one released protocol drift apart under two different
+commands:
+
+- `paf-client` missing, which is the normal state right after a tpm install
+- `paf-client --version` disagreeing with the workspace version in `Cargo.toml`
+
+Both report through `tmux display-message`, which is best effort: during server startup
+there may be no attached client and the message is dropped, while an interactive tpm
+install shows it. Installing the binary afterwards needs nothing re-run, since
+`find-client.sh` re-resolves on every hook.
+
+Note that `find-client.sh` checks `PATH` **before** `target/release`, so a
+`cargo install` on a machine where you also develop shadows your local build. Set
+`PAF_CLIENT` in that case.
+
 ## Build
 
 ```bash
 cargo build --workspace --release    # needs protoc on PATH
-cd pi-paf-extension && npm install && npm run typecheck
+npm install                          # at the repo root, workspaces pull in the extension
+npm run typecheck
 ```
 
 ## Install
 
-pi extension, symlinked so `/reload` picks up edits:
+pi extension, symlinked so `/reload` picks up edits. Keep this for development: only
+the auto-discovered locations are hot reloadable, a package installed with `pi install`
+is not.
 
 ```bash
 ln -s /home/rommel/software/paf/pi-paf-extension ~/.pi/agent/extensions/paf
