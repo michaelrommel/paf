@@ -91,9 +91,22 @@ invocation now runs on its own thread and is killed after 3 seconds.
 The GUI socket is discovered rather than inherited. wezterm names it `gui-sock-<pid>` and
 leaves dead ones behind, and the `WEZTERM_UNIX_SOCKET` that WSL passes through is captured
 once per distro session, so restarting wezterm without restarting WSL leaves every WSL
-process pointing at a socket whose GUI is gone. The daemon picks the newest `gui-sock-*`
-under `/mnt/c/Users/*/.local/share/wezterm` and passes it to the child, adding the name to
-`WSLENV` so it crosses the boundary. `PAF_WEZTERM_SOCKET` overrides the search.
+process pointing at a socket whose GUI is gone. The daemon searches
+`/mnt/c/Users/*/.local/share/wezterm` and passes the winner to the child, adding the name
+to `WSLENV` so it crosses the boundary. `PAF_WEZTERM_SOCKET` overrides the search.
+
+**Age is not evidence of life.** Picking the newest `gui-sock-*` looks right and is not:
+starting a second wezterm to test a config change and closing it again leaves a socket
+that is both newer than the live one and dead. Each candidate is therefore probed,
+newest first, and the first that answers wins.
+
+That probe is only cheap because every `wezterm cli` call passes `--no-auto-start`.
+Without it, reaching a socket with no GUI behind it makes wezterm spawn a
+`wezterm-mux-server` and wait for it: over three seconds, which blows `CALL_TIMEOUT`,
+and a stray server process left behind for each attempt. The failure was silent and
+permanent, since the timeout dropped the cache only to rediscover the same corpse. It is
+a flag of `cli` itself, not of the subcommand, so it goes before `list` or
+`activate-pane`.
 
 ## Sound
 

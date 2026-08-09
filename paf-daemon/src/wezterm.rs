@@ -46,7 +46,7 @@ fn focus_blocking() -> anyhow::Result<()> {
 	let Some(pane_id) = target_pane() else {
 		anyhow::bail!("no wezterm target pane");
 	};
-	let output = run(&["cli", "activate-pane", "--pane-id", &pane_id]);
+	let output = run(&["cli", NO_AUTO_START, "activate-pane", "--pane-id", &pane_id]);
 	match output {
 		Ok(output) if output.status.success() => Ok(()),
 		other => {
@@ -65,8 +65,24 @@ fn focus_blocking() -> anyhow::Result<()> {
 	}
 }
 
+/// Never let `wezterm cli` start a mux server of its own.
+///
+/// Reaching a socket with no GUI behind it makes it spawn `wezterm-mux-server` and
+/// wait for it, which takes several seconds, blows `CALL_TIMEOUT`, and leaves a stray
+/// server process behind. With this the same call fails in about a tenth of a second,
+/// which is what makes probing candidate sockets cheap.
+///
+/// It is a flag of `cli` itself, not of the subcommand, so it goes first.
+const NO_AUTO_START: &str = "--no-auto-start";
+
 /// Run a wezterm command, killing it if it outlives `CALL_TIMEOUT`.
 fn run(args: &[&str]) -> anyhow::Result<Output> {
+	run_on(gui_socket().as_deref(), args)
+}
+
+/// Run a wezterm command against one specific GUI socket, or against whatever the
+/// environment already points at when `socket` is None.
+fn run_on(socket: Option<&str>, args: &[&str]) -> anyhow::Result<Output> {
 	let mut cmd = Command::new(binary());
 	cmd.args(args)
 		.stdin(Stdio::null())
@@ -75,7 +91,7 @@ fn run(args: &[&str]) -> anyhow::Result<Output> {
 
 	// Point the child at a GUI that is actually alive. Names only cross into the
 	// Windows side of WSL when they are listed in WSLENV.
-	if let Some(socket) = gui_socket() {
+	if let Some(socket) = socket {
 		let mut wslenv = std::env::var("WSLENV").unwrap_or_default();
 		if !wslenv.is_empty() {
 			wslenv.push(':');
@@ -106,8 +122,14 @@ fn run(args: &[&str]) -> anyhow::Result<Output> {
 /// Restarting wezterm without restarting WSL leaves `WEZTERM_UNIX_SOCKET` in the
 /// inherited Windows environment pointing at a GUI that no longer exists, and
 /// `wezterm cli` then hangs. wezterm names the socket after the GUI process id and
-/// leaves the old files behind, so the most recently created one is the live GUI.
-/// `PAF_WEZTERM_SOCKET` overrides the search.
+/// leaves the old files behind, so the directory accumulates corpses.
+///
+/// Age is not evidence of life. Starting a second wezterm to test a config change and
+/// closing it again leaves a socket that is both **newer** than the live one and dead,
+/// and picking that one broke focus permanently and silently: every attempt timed out,
+/// dropped the cache, and rediscovered the same corpse. So each candidate is probed,
+/// newest first, and the first one that answers wins. `PAF_WEZTERM_SOCKET` overrides
+/// the search.
 fn gui_socket() -> Option<String> {
 	if let Ok(socket) = std::env::var("PAF_WEZTERM_SOCKET")
 		&& !socket.is_empty()
@@ -121,8 +143,15 @@ fn gui_socket() -> Option<String> {
 	cached.clone()
 }
 
+/// Whether a GUI answers on this socket. Cheap only because of `NO_AUTO_START`.
+fn socket_is_live(socket: &str) -> bool {
+	run_on(Some(socket), &["cli", NO_AUTO_START, "list"])
+		.map(|output| output.status.success())
+		.unwrap_or(false)
+}
+
 fn discover_gui_socket() -> Option<String> {
-	let mut newest: Option<(std::time::SystemTime, String, String)> = None;
+	let mut candidates: Vec<(std::time::SystemTime, String)> = Vec::new();
 	for user in std::fs::read_dir("/mnt/c/Users").ok()? {
 		let Ok(user) = user else { continue };
 		let name = user.file_name().to_string_lossy().into_owned();
@@ -138,13 +167,22 @@ fn discover_gui_socket() -> Option<String> {
 			let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
 				continue;
 			};
-			if newest.as_ref().is_none_or(|(t, _, _)| modified > *t) {
-				newest = Some((modified, name.clone(), file));
-			}
+			candidates.push((
+				modified,
+				format!("C:\\Users\\{name}\\.local\\share\\wezterm\\{file}"),
+			));
 		}
 	}
-	let (_, user, file) = newest?;
-	Some(format!("C:\\Users\\{user}\\.local\\share\\wezterm\\{file}"))
+	// Newest first: still the best guess, just no longer taken on trust.
+	candidates.sort_by(|a, b| b.0.cmp(&a.0));
+	for (_, socket) in candidates {
+		if socket_is_live(&socket) {
+			tracing::debug!(%socket, "live wezterm gui");
+			return Some(socket);
+		}
+		tracing::debug!(%socket, "stale wezterm socket, no gui behind it");
+	}
+	None
 }
 
 fn target_pane() -> Option<String> {
@@ -169,7 +207,7 @@ fn target_pane() -> Option<String> {
 /// regardless of the split direction. With more than two panes the widest one wins.
 /// Set `PAF_WEZTERM_PANE` to bypass this entirely.
 fn discover_pane() -> Option<String> {
-	let output = run(&["cli", "list", "--format", "json"]).ok()?;
+	let output = run(&["cli", NO_AUTO_START, "list", "--format", "json"]).ok()?;
 	if !output.status.success() {
 		return None;
 	}
