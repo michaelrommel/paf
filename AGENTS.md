@@ -202,6 +202,14 @@ PaneRef { host, session, window, window_name, pane }
 label. The daemon stores its own machine as the empty string, so a purely local setup
 and a client predating remote support are indistinguishable on the wire.
 
+Reporters resolve that name on their own: `/proc/sys/kernel/hostname` on Linux,
+`hostname(1)` everywhere else, `HOSTNAME` last. `HOSTNAME` is a shell variable, so a
+daemon started by WezTerm or tmux does not inherit it, and on macOS the `/proc` read
+fails; without the `hostname(1)` step the daemon called itself `localhost` while the
+pi extension called itself by its real name, and one machine split into a local group
+holding the tmux sessions and a phantom `detached` group holding the agents. Matching
+is therefore lenient too: case, domain and `localhost` never separate two reporters.
+
 ## Remote hosts
 
 The daemon is the part bolted to the speakers and the window manager; the tmux plugin

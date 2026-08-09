@@ -25,11 +25,30 @@ type SessionKey = (String, String);
 
 /// The daemon's own machine is stored as the empty host, so that a purely local
 /// setup and a client predating remote support look identical.
+///
+/// Reporters resolve their own name independently (the plugin through `hostname`,
+/// the pi extension through node's `os.hostname()`), so the spellings have to be
+/// compared leniently: case and domain must not split one machine into two hosts,
+/// one of which owns the tmux sessions and the other the agents. `localhost` is the
+/// name a reporter that could not resolve itself sends, and a remote saying that is
+/// indistinguishable from the local machine anyway, so it reads as local.
 fn norm_host(host: &str) -> String {
-	if host.is_empty() || host == paf_proto::host::local() {
+	let name = host
+		.split('.')
+		.next()
+		.unwrap_or(host)
+		.trim()
+		.to_ascii_lowercase();
+	let local = paf_proto::host::local();
+	let local = local
+		.split('.')
+		.next()
+		.unwrap_or(local)
+		.to_ascii_lowercase();
+	if name.is_empty() || name == local || name == "localhost" {
 		String::new()
 	} else {
-		host.to_string()
+		name
 	}
 }
 
@@ -555,5 +574,27 @@ mod tests {
 		state.apply_sessions(host_sessions("", &["alpha"], &["%1"], false));
 
 		assert!(state.snapshot().focused.is_none());
+	}
+
+	/// The plugin and the pi extension resolve the machine's name separately, and a
+	/// disagreement over case, domain or a failed lookup used to split one machine
+	/// into a "localhost" group holding the tmux sessions and a phantom detached
+	/// group holding the agents.
+	#[test]
+	fn one_machine_never_splits_into_two_hosts() {
+		let state = AppState::new();
+		state.apply_sessions(host_sessions("localhost", &["paf"], &["%1"], true));
+		host_agent(
+			&state,
+			&paf_proto::host::local().to_uppercase(),
+			"paf",
+			"%1",
+		);
+
+		let groups = state.snapshot().sessions;
+		assert_eq!(groups.len(), 1);
+		assert_eq!(groups[0].host, "");
+		assert_eq!(groups[0].agents.len(), 1);
+		assert!(groups[0].reachable);
 	}
 }

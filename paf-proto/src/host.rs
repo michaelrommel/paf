@@ -32,12 +32,30 @@ fn resolve() -> String {
 	{
 		return short(name.trim());
 	}
+	// macOS and the BSDs have no /proc, and HOSTNAME is a shell variable that a
+	// daemon started by WezTerm or tmux never inherits. Asking the system once is
+	// still cheaper than a libc dependency, and the answer is cached for the process.
+	if let Some(name) = hostname_command()
+		&& !name.trim().is_empty()
+	{
+		return short(name.trim());
+	}
 	if let Ok(name) = std::env::var("HOSTNAME")
 		&& !name.trim().is_empty()
 	{
 		return short(name.trim());
 	}
 	"localhost".to_string()
+}
+
+/// `hostname(1)` exists on macOS, the BSDs and every Linux distribution worth the
+/// name. A failure here is not worth reporting: the caller falls through.
+fn hostname_command() -> Option<String> {
+	let out = std::process::Command::new("hostname").output().ok()?;
+	if !out.status.success() {
+		return None;
+	}
+	String::from_utf8(out.stdout).ok()
 }
 
 /// Sidebar rows are 35 columns wide, so a fully qualified name is not useful.
