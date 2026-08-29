@@ -40,6 +40,12 @@ Pure shell cannot speak gRPC, so the tmux plugin never talks gRPC directly. It s
 out to `paf-client`, which is compiled from the same workspace and shares `paf-proto`.
 This also gives us a debugging/scripting CLI for free.
 
+Every command a tmux hook invokes (`focus`, `blur`, `gone`, `state`, `sessions`,
+`listen`) exits **0 even when it fails**, printing the reason on stderr. Reporting to
+paf is not tmux's business, and a non zero exit propagates out of `run-shell` and makes
+the hook itself look failed, so a daemon that is simply not running used to make tmux
+unusable. `snapshot`, which is interactive and for debugging, keeps an honest exit code.
+
 The pi extension speaks gRPC natively via `@grpc/grpc-js` + `@grpc/proto-loader`, reading
 `proto/paf.proto` directly at runtime. It resolves it one directory up from its own
 location, which holds for a clone, a `pi install git:` clone and a local path install

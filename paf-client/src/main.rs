@@ -98,6 +98,27 @@ enum Cmd {
 	Snapshot,
 }
 
+impl Cmd {
+	/// Whether a failure of this command must not fail the process.
+	///
+	/// Everything tmux invokes from a hook is reporting *to* paf, and paf being
+	/// unreachable is not tmux's problem. A non zero exit there propagates out of
+	/// `run-shell` and makes the hook itself look failed, which in turn makes tmux
+	/// unusable whenever the daemon is not running. The interactive/debugging
+	/// commands keep honest exit codes.
+	fn tolerates_failure(&self) -> bool {
+		matches!(
+			self,
+			Cmd::Focus { .. }
+				| Cmd::Blur { .. }
+				| Cmd::Gone { .. }
+				| Cmd::State { .. }
+				| Cmd::Listen { .. }
+				| Cmd::Sessions
+		)
+	}
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum StateArg {
 	Idle,
@@ -120,8 +141,23 @@ impl From<StateArg> for AgentState {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
 	let cli = Cli::parse();
+	let tolerant = cli.command.tolerates_failure();
+	match run(cli).await {
+		Ok(()) => std::process::ExitCode::SUCCESS,
+		Err(err) => {
+			eprintln!("paf-client: {err:#}");
+			if tolerant {
+				std::process::ExitCode::SUCCESS
+			} else {
+				std::process::ExitCode::FAILURE
+			}
+		}
+	}
+}
+
+async fn run(cli: Cli) -> Result<()> {
 	let addr = cli
 		.addr
 		.or_else(|| std::env::var("PAF_ADDR").ok())
