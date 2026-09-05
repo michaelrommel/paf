@@ -1,10 +1,10 @@
 use ratatui::style::Color;
 
 /// Gruvbox dark, hard contrast.
-pub const BG: Color = Color::Rgb(0x1d, 0x20, 0x21);
-pub const BG1: Color = Color::Rgb(0x3c, 0x38, 0x36);
-pub const BG2: Color = Color::Rgb(0x50, 0x49, 0x45);
-pub const BG3: Color = Color::Rgb(0x66, 0x5c, 0x54);
+pub const BG: Color = Color::Rgb(0x15, 0x18, 0x19);
+pub const BG1: Color = Color::Rgb(0x28, 0x28, 0x28);
+pub const BG2: Color = Color::Rgb(0x32, 0x30, 0x2f);
+pub const BG3: Color = Color::Rgb(0x50, 0x49, 0x45);
 pub const FG4: Color = Color::Rgb(0xa8, 0x99, 0x84);
 pub const FG: Color = Color::Rgb(0xeb, 0xdb, 0xb2);
 pub const GRAY: Color = Color::Rgb(0x92, 0x83, 0x74);

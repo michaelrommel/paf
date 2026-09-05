@@ -23,7 +23,7 @@ use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState};
 use crate::state::AppState;
 use crate::theme;
 
-const SPINNER: [&str; 8] = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"];
+const SPINNER: [&str; 8] = ["⣷", "⣯", "⣟", "⡿", "⢿", "⣻", "⣽", "⣾"];
 const TICK: Duration = Duration::from_millis(100);
 /// Title, agent count, horizontal rule.
 const HEADER_HEIGHT: u16 = 3;
